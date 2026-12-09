@@ -10,6 +10,9 @@ import {
   formatSlotLabel,
   getGlobalTrayId,
   isAmsHtUnit,
+  isSnapmakerU1Unit,
+  SNAPMAKER_U1_TOOLHEAD_COUNT,
+  trayForSlot,
   preferLowestSortKey,
   compareSortKeys,
 } from '../utils/amsHelpers';
@@ -76,6 +79,40 @@ export function buildLoadedFilaments(
   // Add filaments from all AMS units (regular and HT)
   printerStatus?.ams?.forEach((amsUnit) => {
     const isHt = isAmsHtUnit(amsUnit.id);
+    const isU1 = isSnapmakerU1Unit(amsUnit);
+    const u1ModuleType = isU1 ? 'snapmaker_u1' : amsUnit.module_type;
+    if (isU1) {
+      // Always offer T0–T3, matching Set and Send — empty heads stay selectable.
+      for (let trayId = 0; trayId < SNAPMAKER_U1_TOOLHEAD_COUNT; trayId++) {
+        const tray = trayForSlot(amsUnit.tray, trayId);
+        const type = tray?.tray_type || '';
+        const globalTrayId = getGlobalTrayId(amsUnit.id, trayId, false);
+        const identity = slotSpools?.get(globalTrayId);
+        const color = type ? normalizeColor(tray?.tray_color) : '';
+        filaments.push({
+          type,
+          color,
+          colorName: type
+            ? (identity?.color_name?.trim() || getColorName(color, tray?.tray_sub_brands, tray?.tray_info_idx))
+            : '',
+          amsId: amsUnit.id,
+          trayId,
+          isHt: false,
+          isExternal: false,
+          label: formatSlotLabel(amsUnit.id, trayId, false, false, u1ModuleType),
+          globalTrayId,
+          trayInfoIdx: tray?.tray_info_idx || '',
+          traySubBrands: tray?.tray_sub_brands || '',
+          spoolName: spoolDisplayName(identity) ?? undefined,
+          extraColors: identity?.extra_colors ?? undefined,
+          effectType: identity?.effect_type ?? undefined,
+          spoolSubtype: identity?.subtype ?? undefined,
+          extruderId: amsExtruderMap?.[String(amsUnit.id)],
+          remain: tray?.remain ?? -1,
+        });
+      }
+      return;
+    }
     amsUnit.tray.forEach((tray) => {
       if (tray.tray_type) {
         const color = normalizeColor(tray.tray_color);
@@ -89,7 +126,7 @@ export function buildLoadedFilaments(
           trayId: tray.id,
           isHt,
           isExternal: false,
-          label: formatSlotLabel(amsUnit.id, tray.id, isHt, false),
+          label: formatSlotLabel(amsUnit.id, tray.id, isHt, false, amsUnit.module_type),
           globalTrayId,
           trayInfoIdx: tray.tray_info_idx || '',
           traySubBrands: tray.tray_sub_brands || '',

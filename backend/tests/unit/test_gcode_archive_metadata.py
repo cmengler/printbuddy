@@ -137,5 +137,17 @@ def test_plain_gcode_prefers_total_and_keeps_per_tool_slots(tmp_path: Path):
     ]
 
 
+def test_plain_gcode_filament_color_omits_unused_heads(tmp_path: Path):
+    path = tmp_path / "multi.gcode"
+    path.write_text(
+        "; filament used [g] = 23.28, 4.54, 10.39, 0.00\n"
+        "; filament_colour = #26A69A;#D1C737;#FF1D1D;#292DB2\n"
+        "; total filament used [g] = 38.21\n"
+    )
+    meta = parse_gcode_metadata(path)
+    assert meta["filament_color"] == "#26A69A,#D1C737,#FF1D1D"
+    assert [slot["color"] for slot in meta["filament_slots"]] == ["#26A69A", "#D1C737", "#FF1D1D"]
+
+
 def test_display_stem_strips_bgcode():
     assert resolve_display_stem("Benchy.bgcode") == "Benchy"

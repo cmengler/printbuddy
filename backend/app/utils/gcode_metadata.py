@@ -230,12 +230,18 @@ def _metadata_from_values(values: dict[str, str]) -> dict:
     color_parts: list[str] = []
     if raw_color:
         color_parts = _split_slicer_list(raw_color)
-        if color_parts:
-            metadata["filament_color"] = ",".join(dict.fromkeys(color_parts))
 
     slots = filament_slots_from_per_tool_grams(per_tool_grams, types=type_parts, colors=color_parts)
     if slots:
         metadata["filament_slots"] = slots
+        # Archive cards and the queue both paint this string. Keep only colours
+        # that were actually used so a loaded-but-unused toolhead does not
+        # appear as its own swatch.
+        used_colors = list(dict.fromkeys(slot["color"] for slot in slots if slot.get("color")))
+        if used_colors:
+            metadata["filament_color"] = ",".join(used_colors)
+    elif color_parts:
+        metadata["filament_color"] = ",".join(dict.fromkeys(color_parts))
 
     for key, target in (
         ("layer_height", "layer_height"),

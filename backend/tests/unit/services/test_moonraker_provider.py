@@ -1249,6 +1249,76 @@ def test_moonraker_qidi_q2_sets_chamber_light_with_set_pin(monkeypatch):
     assert sent == ["SET_PIN PIN=caselight VALUE=0", "SET_PIN PIN=caselight VALUE=1"]
 
 
+def _snapmaker_u1_light_client(monkeypatch, status: dict, sent: list[str] | None = None):
+    client = MoonrakerPrinterClient("http://snapmaker-u1.local:7125", printer_model="Snapmaker U1")
+    monkeypatch.setattr(client, "_available_objects", lambda: list(status))
+    monkeypatch.setattr(
+        client, "_query_objects", lambda object_names: {name: status[name] for name in object_names if name in status}
+    )
+    if sent is not None:
+        monkeypatch.setattr(client, "send_gcode", lambda script: sent.append(script) or True)
+    return client
+
+
+def test_moonraker_snapmaker_u1_reports_cavity_led(monkeypatch):
+    status = {
+        "webhooks": {"state": "ready"},
+        "print_stats": {"state": "standby"},
+        "virtual_sdcard": {"progress": 0.0},
+        "display_status": {"progress": 0.0},
+        "extruder": {"temperature": 25.0, "target": 0.0},
+        "heater_bed": {"temperature": 24.0, "target": 0.0},
+        "led cavity_led": {"color_data": [[0.0, 0.0, 0.0, 1.0]]},
+        "led status_bar": {"color_data": [[1.0, 0.0, 0.0, 0.0]]},
+    }
+    client = _snapmaker_u1_light_client(monkeypatch, status)
+
+    client.request_status_update()
+    assert client.state.chamber_light_supported is True
+    assert client.state.chamber_light is True
+
+    status["led cavity_led"] = {"color_data": [[0.0, 0.0, 0.0, 0.0]]}
+    client.request_status_update()
+    assert client.state.chamber_light is False
+
+    status["led cavity_led"] = {}
+    client.request_status_update()
+    assert client.state.chamber_light_supported is True
+    assert client.state.chamber_light is False
+
+
+def test_moonraker_snapmaker_u1_sets_cavity_led(monkeypatch):
+    sent: list[str] = []
+    status = {
+        "led cavity_led": {"color_data": [[0.0, 0.0, 0.0, 0.0]]},
+        "output_pin caselight": {"value": 0.0},
+    }
+    client = _snapmaker_u1_light_client(monkeypatch, status, sent)
+
+    assert client.set_chamber_light(True) is True
+    assert client.state.chamber_light is True
+    assert client.set_chamber_light(False) is True
+    assert client.state.chamber_light is False
+    assert sent == ["SET_LED LED=cavity_led WHITE=1", "SET_LED LED=cavity_led WHITE=0"]
+
+
+def test_moonraker_other_led_is_not_a_chamber_light(monkeypatch):
+    status = {
+        "webhooks": {"state": "ready"},
+        "print_stats": {"state": "standby"},
+        "virtual_sdcard": {"progress": 0.0},
+        "display_status": {"progress": 0.0},
+        "extruder": {"temperature": 25.0, "target": 0.0},
+        "heater_bed": {"temperature": 24.0, "target": 0.0},
+        "led neopixel": {"color_data": [[1.0, 1.0, 1.0, 1.0]]},
+    }
+    client = _snapmaker_u1_light_client(monkeypatch, status)
+
+    client.request_status_update()
+    assert client.state.chamber_light_supported is False
+    assert client.set_chamber_light(True) is False
+
+
 def test_moonraker_qidi_q2_sets_chamber_temperature_via_m141_and_clamps(monkeypatch):
     sent: list[str] = []
     client, _ = _qidi_q2_client(monkeypatch, sent)

@@ -60,6 +60,44 @@ describe('buildLoadedFilaments', () => {
       globalTrayId: 1,
       trayInfoIdx: 'GFA01',
     });
+    expect(result[0].label).toBe('A1');
+  });
+
+  it('labels Snapmaker U1 feeders as T0-T3 instead of AMS letters', () => {
+    const status = createPrinterStatus([
+      {
+        id: 0,
+        module_type: 'snapmaker_u1',
+        tray: [
+          { id: 0, tray_type: 'PLA', tray_color: 'FF0000' },
+          { id: 2, tray_type: 'PETG', tray_color: '00FF00' },
+        ],
+      },
+    ] as PrinterStatus['ams']);
+
+    const result = buildLoadedFilaments(status);
+
+    expect(result.map((f) => [f.globalTrayId, f.label, f.type])).toEqual([
+      [0, 'T0', 'PLA'],
+      [1, 'T1', ''],
+      [2, 'T2', 'PETG'],
+      [3, 'T3', ''],
+    ]);
+  });
+
+  it('labels U1 feeders from the unit name when module_type is missing', () => {
+    const status = createPrinterStatus([
+      {
+        id: 0,
+        name: 'Snapmaker U1 Feeders',
+        module_type: '',
+        tray: [{ id: 0, tray_type: 'PLA', tray_color: 'FF0000' }],
+      },
+    ] as PrinterStatus['ams']);
+
+    const result = buildLoadedFilaments(status);
+
+    expect(result.map((f) => f.label)).toEqual(['T0', 'T1', 'T2', 'T3']);
   });
 
   it('tells AMS-HT by its unit id, not by a one-tray list', () => {

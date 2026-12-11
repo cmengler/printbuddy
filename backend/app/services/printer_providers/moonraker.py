@@ -145,6 +145,24 @@ def _safe_float(value: Any) -> float | None:
         return None
 
 
+def _cavity_led_is_on(values: Any) -> bool:
+    """True when the Snapmaker U1 cavity LED white channel is above zero.
+
+    Klipper reports ``color_data`` as ``[[R, G, B, W], ...]``. The U1 lamp is
+    driven with ``SET_LED ... WHITE=``, so only the white channel matters.
+    Missing or empty color data reads as off.
+    """
+    if not isinstance(values, dict):
+        return False
+    color_data = values.get("color_data")
+    if not isinstance(color_data, list) or not color_data or not isinstance(color_data[0], (list, tuple)):
+        return False
+    if len(color_data[0]) < 4:
+        return False
+    white = _safe_float(color_data[0][3])
+    return white is not None and white > 0
+
+
 _GENERIC_KLIPPER_EXTRUDER_RE = re.compile(r"^extruder(\d*)$")
 
 
@@ -543,6 +561,8 @@ _AUX_FAN_MARKERS = ("aux", "auxiliary", "side", "boost")
 _PART_FAN_MARKERS = ("cooling", "part", "model", "print")
 _CHAMBER_MARKERS = ("chamber", "cavity", "enclosure")
 _LIGHT_MARKERS = ("caselight", "case_light", "chamber_light", "chamberlight", "light", "led")
+# Snapmaker U1 chamber lamp. Klipper reports it as an LED, not an output_pin.
+_SNAPMAKER_CAVITY_LED = "led cavity_led"
 
 
 def _classify_generic_fan(fan_name: str) -> str | None:
@@ -1131,6 +1151,11 @@ class MoonrakerPrinterClient:
         return candidates[0] if candidates else None
 
     @staticmethod
+    def _chamber_led_object(available: list[str]) -> str | None:
+        """Snapmaker U1 chamber lamp. Other ``led`` objects are left alone."""
+        return _SNAPMAKER_CAVITY_LED if _SNAPMAKER_CAVITY_LED in available else None
+
+    @staticmethod
     def _chamber_light_object(available: list[str]) -> str | None:
         for name in available:
             if name.startswith("output_pin ") and any(
@@ -1142,8 +1167,9 @@ class MoonrakerPrinterClient:
     def _chamber_objects(self, available: list[str]) -> list[str]:
         heater = self._chamber_heater_object(available)
         sensor = None if heater else self._chamber_sensor_object(available)
+        led = self._chamber_led_object(available)
         light = self._chamber_light_object(available)
-        return [name for name in (heater, sensor, light) if name]
+        return [name for name in (heater, sensor, led, light) if name]
 
     def _query_chamber_status(self, available: list[str] | None = None) -> dict[str, Any]:
         try:
@@ -1188,10 +1214,14 @@ class MoonrakerPrinterClient:
                 self.state.temperatures["chamber_heating"] = _is_heating(values)
         self.state.chamber_temp_supported = "chamber" in self.state.temperatures
 
-        self.state.chamber_light_supported = light is not None
-        light_values = status.get(light) if light else None
-        if isinstance(light_values, dict) and "value" in light_values:
-            self.state.chamber_light = (_safe_float(light_values.get("value")) or 0.0) > 0
+        led = self._chamber_led_object(available)
+        self.state.chamber_light_supported = led is not None or light is not None
+        if led is not None:
+            self.state.chamber_light = _cavity_led_is_on(status.get(led))
+        else:
+            light_values = status.get(light) if light else None
+            if isinstance(light_values, dict) and "value" in light_values:
+                self.state.chamber_light = (_safe_float(light_values.get("value")) or 0.0) > 0
 
     def _available_cfs_objects(self, available: list[str] | None = None) -> list[str]:
         if available is None:
@@ -2668,11 +2698,16 @@ class MoonrakerPrinterClient:
         return sent
 
     def set_chamber_light(self, on: bool) -> bool:
-        light = self._chamber_light_object(self._available_objects())
-        if light is None:
-            return False
-        pin_name = light.removeprefix("output_pin ")
-        sent = self.send_gcode(f"SET_PIN PIN={pin_name} VALUE={1 if on else 0}")
+        available = self._available_objects()
+        if self._chamber_led_object(available) is not None:
+            # Snapmaker U1: WHITE is the cavity lamp. 1 is on, 0 is off.
+            sent = self.send_gcode(f"SET_LED LED=cavity_led WHITE={1 if on else 0}")
+        else:
+            light = self._chamber_light_object(available)
+            if light is None:
+                return False
+            pin_name = light.removeprefix("output_pin ")
+            sent = self.send_gcode(f"SET_PIN PIN={pin_name} VALUE={1 if on else 0}")
         if sent:
             self.state.chamber_light = bool(on)
         return sent

@@ -173,6 +173,7 @@ from backend.app.services.slot_nozzle import (
     nozzle_flow_for_extruder,
 )
 from backend.app.services.smart_plug_manager import smart_plug_manager
+from backend.app.services.snapmaker_u1_camera import snapmaker_u1_camera_service
 from backend.app.services.spool_assignment_notifications import (
     notify_missing_spool_assignments_on_print_start,
 )
@@ -13700,6 +13701,7 @@ async def lifespan(app: FastAPI):
     await local_backup_service.start_scheduler()
     await obico_detection_service.start()
     await octoeverywhere_detection_service.start()
+    await snapmaker_u1_camera_service.start()
 
     # Start the library trash sweeper (#1008)
     await library_trash_service.start_scheduler()
@@ -13784,6 +13786,7 @@ async def lifespan(app: FastAPI):
     archive_purge_service.stop_scheduler()
     obico_detection_service.stop()
     octoeverywhere_detection_service.stop()
+    await snapmaker_u1_camera_service.stop()
     stop_ams_history_recording()
     stop_printer_sensor_history_recording()
     stop_runtime_tracking()

@@ -63,6 +63,7 @@ from backend.app.services.elegoo_camera import (
     is_elegoo_sdcp_camera_source,
     keep_elegoo_sdcp_camera_session,
 )
+from backend.app.services.snapmaker_u1_camera import snapmaker_u1_camera_service
 from backend.app.utils.ffmpeg_output import (
     FFMPEG_RTSP_LOGLEVEL,
     refuse_rtsp_redirect,
@@ -1200,6 +1201,7 @@ async def _external_upstream(
             _last_frames[printer_id] = frame
 
     activation_task: asyncio.Task[None] | None = None
+    snapmaker_held = False
     try:
         if elegoo_sdcp_ip:
             activation_task = asyncio.create_task(keep_elegoo_sdcp_camera_session(elegoo_sdcp_ip, disconnect_event))
@@ -1207,6 +1209,16 @@ async def _external_upstream(
             # WebSocket session is established. Give our activation session a
             # brief head start before opening :3031/video so the first MJPEG
             # read sees real frames.
+            try:
+                await asyncio.wait_for(disconnect_event.wait(), timeout=1.0)
+            except TimeoutError:
+                pass
+        # A Snapmaker U1 camera stays idle until camera.start_monitor is repeated.
+        # Hold that keepalive for this upstream. Releasing is a no-op when the
+        # printer is not a U1, and a second viewer shares this one upstream.
+        started_snapmaker = await snapmaker_u1_camera_service.acquire_viewer(printer_id)
+        snapmaker_held = True
+        if started_snapmaker:
             try:
                 await asyncio.wait_for(disconnect_event.wait(), timeout=1.0)
             except TimeoutError:
@@ -1232,24 +1244,28 @@ async def _external_upstream(
                 _last_frame_times[printer_id] = now
                 yield frame
     finally:
-        if activation_task is not None:
-            activation_task.cancel()
-            try:
-                await activation_task
-            except asyncio.CancelledError:
-                pass
-        # Best-effort unregister. If an abrupt teardown skips this finally, the
-        # registry entries persist, which is exactly what lets the stop
-        # endpoint / janitor reap the leaked process.
-        proc = current_proc.get("proc")
-        if proc is not None:
-            _spawned_ffmpeg_pids.pop(proc.pid, None)
-        _active_streams.pop(stream_id, None)
-        _disconnect_events.pop(stream_id, None)
-        _stream_last_frame_times.pop(stream_id, None)
-        # Clean up frame buffer and timestamps, as the printer's own camera does.
-        _release_printer_frame_state(printer_id)
-        logger.info("External camera stream ended for printer %s", printer_id)
+        try:
+            if activation_task is not None:
+                activation_task.cancel()
+                try:
+                    await activation_task
+                except asyncio.CancelledError:
+                    pass
+            # Best-effort unregister. If an abrupt teardown skips this finally, the
+            # registry entries persist, which is exactly what lets the stop
+            # endpoint / janitor reap the leaked process.
+            proc = current_proc.get("proc")
+            if proc is not None:
+                _spawned_ffmpeg_pids.pop(proc.pid, None)
+            _active_streams.pop(stream_id, None)
+            _disconnect_events.pop(stream_id, None)
+            _stream_last_frame_times.pop(stream_id, None)
+            # Clean up frame buffer and timestamps, as the printer's own camera does.
+            _release_printer_frame_state(printer_id)
+            logger.info("External camera stream ended for printer %s", printer_id)
+        finally:
+            if snapmaker_held:
+                await snapmaker_u1_camera_service.release_viewer(printer_id)
 
 
 @router.get("/{printer_id}/camera/stream")

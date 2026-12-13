@@ -19,6 +19,9 @@ class Printer(Base):
     provider: Mapped[str] = mapped_column(String(20), default="bambu")
     api_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     auth_token: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Snapmaker U1 camera websocket token. Separate from auth_token: Moonraker
+    # often has no API key, while camera.start_monitor still needs its own token.
+    camera_token: Mapped[str | None] = mapped_column(String(500), nullable=True)
     provider_options: Mapped[str | None] = mapped_column(Text, nullable=True)
     model: Mapped[str | None] = mapped_column(String(50))
     location: Mapped[str | None] = mapped_column(String(100))  # Group/location name

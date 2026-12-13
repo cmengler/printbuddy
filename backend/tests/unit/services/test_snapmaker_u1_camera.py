@@ -43,11 +43,15 @@ class FakeClient:
         token: str | None = TOKEN,
         base_url: str | None = "http://10.0.0.5:7125/",
         live_u1: bool = False,
+        camera_token: str | None = None,
+        camera_base_url: str | None = None,
     ) -> None:
         self.state = state
         self.auth_token = token
         self.base_url = base_url
         self.live_u1 = live_u1
+        self.camera_token = camera_token
+        self.camera_base_url = camera_base_url
 
     def _is_snapmaker_u1(self) -> bool:
         return self.live_u1
@@ -541,3 +545,117 @@ async def test_service_start_keeps_an_already_running_job_awake_until_shutdown(
     finally:
         await service.stop()
     assert service._controllers == {}
+
+
+async def _hold_until_released(**_kwargs: object) -> None:
+    await asyncio.Event().wait()
+
+
+async def test_camera_token_uses_the_printer_web_port(http_client: httpx.AsyncClient) -> None:
+    manager = FakeManager()
+    manager._models[4] = "Snapmaker U1"
+    manager._clients[4] = FakeClient(
+        FakeState("IDLE"),
+        token="moonraker-key",
+        camera_token="camera-key",
+        camera_base_url="http://192.168.1.200",
+    )
+    urls: list[str] = []
+    started = asyncio.Event()
+
+    async def activate(**kwargs: object) -> None:
+        urls.append(str(kwargs["url"]))
+        started.set()
+        await _hold_until_released()
+
+    service = _service(manager, http_client, activate)
+    try:
+        assert await service.acquire_viewer(4) is True
+        await asyncio.wait_for(started.wait(), timeout=1)
+        assert urls == ["ws://192.168.1.200/websocket?token=camera-key"]
+    finally:
+        await service.stop()
+
+
+async def test_viewer_hold_starts_an_idle_u1_and_stops_on_release(http_client: httpx.AsyncClient) -> None:
+    manager = FakeManager()
+    manager._models[4] = "Snapmaker U1"
+    manager._clients[4] = FakeClient(FakeState("IDLE"))
+    started = asyncio.Event()
+
+    async def activate(**_kwargs: object) -> None:
+        started.set()
+        await _hold_until_released()
+
+    service = _service(manager, http_client, activate)
+    try:
+        assert await service.acquire_viewer(4) is True
+        await asyncio.wait_for(started.wait(), timeout=1)
+        assert service._controllers[4].keepalive_active()
+        await service.release_viewer(4)
+        assert service._controllers == {}
+        assert service._viewer_holds == {}
+    finally:
+        await service.stop()
+
+
+async def test_releasing_a_viewer_during_a_print_leaves_the_keepalive_running(
+    http_client: httpx.AsyncClient,
+) -> None:
+    manager = FakeManager()
+    manager._models[4] = "Snapmaker U1"
+    manager._clients[4] = FakeClient(FakeState("RUNNING"))
+    started = asyncio.Event()
+
+    async def activate(**_kwargs: object) -> None:
+        started.set()
+        await _hold_until_released()
+
+    service = _service(manager, http_client, activate)
+    try:
+        await service.reconcile()
+        await asyncio.wait_for(started.wait(), timeout=1)
+        assert await service.acquire_viewer(4) is False
+        await service.release_viewer(4)
+        assert service._controllers[4].keepalive_active()
+    finally:
+        await service.stop()
+
+
+async def test_two_viewer_holds_require_two_releases(http_client: httpx.AsyncClient) -> None:
+    manager = FakeManager()
+    manager._models[4] = "Snapmaker U1"
+    manager._clients[4] = FakeClient(FakeState("IDLE"))
+
+    async def activate(**_kwargs: object) -> None:
+        await _hold_until_released()
+
+    service = _service(manager, http_client, activate)
+    try:
+        assert await service.acquire_viewer(4) is True
+        assert await service.acquire_viewer(4) is False
+        await service.release_viewer(4)
+        assert service._controllers[4].keepalive_active()
+        await service.release_viewer(4)
+        assert service._controllers == {}
+    finally:
+        await service.stop()
+
+
+async def test_viewer_hold_ignores_a_printer_that_is_not_a_u1(http_client: httpx.AsyncClient) -> None:
+    manager = FakeManager()
+    manager._models[1] = "X1 Carbon"
+    manager._clients[1] = FakeClient(FakeState("IDLE"))
+
+    async def activate(**_kwargs: object) -> None:
+        raise AssertionError("camera activation was not expected")
+
+    service = _service(manager, http_client, activate)
+    try:
+        assert await service.acquire_viewer(1) is False
+        assert service._controllers == {}
+        assert service._viewer_holds == {}
+        await service.release_viewer(1)
+        assert service._controllers == {}
+    finally:
+        await service.stop()

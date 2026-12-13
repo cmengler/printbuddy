@@ -6,8 +6,9 @@ request, repeats it, and HEADs ``monitor.jpg`` so a stale image is activated
 again. There is no camera-off command: stopping the keepalive lets the printer
 idle on its own.
 
-Host, scheme, and port come from the connected Moonraker ``base_url``. The
-websocket token is that printer's ``auth_token``. Neither is written to logs.
+The camera socket is the printer's own web port (``camera_base_url``), not
+Moonraker's ``:7125`` API. The websocket token is ``camera_token`` when that
+printer has one, otherwise ``auth_token``. Neither is written to logs.
 """
 
 from __future__ import annotations
@@ -102,6 +103,22 @@ class CameraStatus:
     last_successful_camera_health_check: datetime | None = None
     camera_image_age_seconds: float | None = None
     camera_health: CameraHealth = CameraHealth.unknown
+
+
+def _nonempty(value: object) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _camera_token(client: object) -> str | None:
+    """U1 camera token, falling back to the Moonraker API token."""
+    return _nonempty(getattr(client, "camera_token", None)) or _nonempty(getattr(client, "auth_token", None))
+
+
+def _camera_base_url(client: object) -> str | None:
+    """Printer web origin when the client has one, otherwise the Moonraker URL."""
+    return _nonempty(getattr(client, "camera_base_url", None)) or _nonempty(getattr(client, "base_url", None))
 
 
 def camera_endpoints(base_url: str, token: str) -> tuple[str, str] | None:
@@ -540,7 +557,7 @@ class CameraController:
 
 
 class SnapmakerU1CameraService:
-    """Start a camera controller for each U1 whose job is printing or paused."""
+    """Keep a U1 camera publishing frames while a job or a viewer needs it."""
 
     def __init__(
         self,
@@ -559,6 +576,7 @@ class SnapmakerU1CameraService:
         self._owns_http = http_client is None
         self._task: asyncio.Task[None] | None = None
         self._controllers: dict[int, CameraController] = {}
+        self._viewer_holds: dict[int, int] = {}
         self._warned_missing_token: set[int] = set()
         self._warned_missing_endpoint: set[int] = set()
 
@@ -578,6 +596,7 @@ class SnapmakerU1CameraService:
                 await task
             except asyncio.CancelledError:
                 pass
+        self._viewer_holds.clear()
         await self._stop_all()
         client = self._http
         self._http = None
@@ -585,8 +604,33 @@ class SnapmakerU1CameraService:
             await client.aclose()
         logger.info("Stopped Snapmaker U1 camera keepalive")
 
+    async def acquire_viewer(self, printer_id: int) -> bool:
+        """Hold the camera for one viewer.
+
+        Returns True only when this hold is what starts the keepalive, so the
+        caller can wait for the first frames. A printer that is not a connected
+        U1, or has no token, is left unchanged.
+        """
+        if not self._viewer_target(printer_id):
+            return False
+        was_running = self._controller_running(printer_id)
+        self._viewer_holds[printer_id] = self._viewer_holds.get(printer_id, 0) + 1
+        try:
+            await self.reconcile()
+        except BaseException:
+            self._drop_viewer_hold(printer_id)
+            raise
+        return not was_running and self._controller_running(printer_id)
+
+    async def release_viewer(self, printer_id: int) -> None:
+        """Drop one viewer hold and stop the camera when nothing else needs it."""
+        if printer_id not in self._viewer_holds:
+            return
+        self._drop_viewer_hold(printer_id)
+        await self.reconcile()
+
     async def reconcile(self) -> None:
-        """Match controllers to U1 printers that are printing or paused right now."""
+        """Match controllers to U1 printers that are printing, paused, or being watched."""
         manager = self._manager()
         statuses = manager.get_all_statuses()
         models = getattr(manager, "_models", {})
@@ -598,8 +642,10 @@ class SnapmakerU1CameraService:
             if client is None or not _is_snapmaker_u1_target(models.get(printer_id), client):
                 continue
             seen.add(printer_id)
-            state = getattr(status, "state", None)
-            if state not in _ACTIVE_PRINT_STATES or not getattr(status, "connected", False):
+            connected = bool(getattr(status, "connected", False))
+            printing = getattr(status, "state", None) in _ACTIVE_PRINT_STATES
+            watching = self._viewer_holds.get(printer_id, 0) > 0
+            if not connected or not (printing or watching):
                 continue
             endpoints = self._endpoints_for(printer_id, client)
             if endpoints is None:
@@ -628,6 +674,28 @@ class SnapmakerU1CameraService:
                 logger.error("Snapmaker U1 camera reconcile failed: %s", exc.__class__.__name__)
             await asyncio.sleep(self._reconcile_interval)
 
+    def _viewer_target(self, printer_id: int) -> bool:
+        manager = self._manager()
+        status = manager.get_all_statuses().get(printer_id)
+        client = manager.get_client(printer_id)
+        if status is None or client is None or not getattr(status, "connected", False):
+            return False
+        models = getattr(manager, "_models", {})
+        if not _is_snapmaker_u1_target(models.get(printer_id), client):
+            return False
+        return self._endpoints_for(printer_id, client) is not None
+
+    def _controller_running(self, printer_id: int) -> bool:
+        controller = self._controllers.get(printer_id)
+        return controller is not None and controller.keepalive_active()
+
+    def _drop_viewer_hold(self, printer_id: int) -> None:
+        count = self._viewer_holds.get(printer_id, 0) - 1
+        if count > 0:
+            self._viewer_holds[printer_id] = count
+        else:
+            self._viewer_holds.pop(printer_id, None)
+
     def _manager(self) -> Any:
         if self._printer_manager is not None:
             return self._printer_manager
@@ -642,15 +710,15 @@ class SnapmakerU1CameraService:
         return self._http
 
     def _endpoints_for(self, printer_id: int, client: object) -> tuple[str, str] | None:
-        token = getattr(client, "auth_token", None)
-        if not isinstance(token, str) or token.strip() == "":
+        token = _camera_token(client)
+        if token is None:
             self._warn_once(
                 self._warned_missing_token,
                 printer_id,
                 "Snapmaker U1 printer %s has no camera token; camera keepalive skipped",
             )
             return None
-        base_url = getattr(client, "base_url", None)
+        base_url = _camera_base_url(client)
         endpoints = camera_endpoints(base_url, token) if isinstance(base_url, str) else None
         if endpoints is None:
             self._warn_once(

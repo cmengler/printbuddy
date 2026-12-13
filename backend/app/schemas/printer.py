@@ -269,6 +269,8 @@ class PrinterCreate(PrinterBase):
     # PrinterBase._fill_http_provider_defaults.
     access_code: str = Field(..., min_length=1, max_length=20)
     auth_token: str | None = Field(default=None, max_length=500)
+    # Snapmaker camera websocket token. Not returned on printer responses.
+    camera_token: str | None = Field(default=None, max_length=500)
 
     # Input only, not on PrinterBase: SQLite never enforced the column width,
     # so a stored location may be longer, and the response must still read it.
@@ -296,6 +298,7 @@ class PrinterUpdate(IgnoresNullForRequiredColumns):
     provider: PrinterProvider | None = None
     api_url: str | None = Field(default=None, max_length=500)
     auth_token: str | None = Field(default=None, max_length=500)
+    camera_token: str | None = Field(default=None, max_length=500)
     provider_options: str | None = Field(default=None, max_length=4000)
     model: str | None = None
     location: str | None = None

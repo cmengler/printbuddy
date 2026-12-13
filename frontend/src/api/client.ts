@@ -823,6 +823,7 @@ export interface PrinterCreate {
   provider?: PrinterProvider;
   api_url?: string | null;
   auth_token?: string | null;
+  camera_token?: string | null;
   provider_options?: string | null;
   model?: string;
   location?: string | null;

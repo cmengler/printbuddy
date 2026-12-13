@@ -840,6 +840,8 @@ class MoonrakerPrinterClient:
         self,
         base_url: str,
         auth_token: str | None = None,
+        camera_token: str | None = None,
+        camera_base_url: str | None = None,
         timeout: float = 5.0,
         printer_model: str | None = None,
         on_state_change: Any | None = None,
@@ -852,6 +854,8 @@ class MoonrakerPrinterClient:
         self.base_url = base_url.rstrip("/") + "/"
         self.base_url_candidates = _moonraker_url_candidates(base_url)
         self.auth_token = auth_token
+        self.camera_token = camera_token.strip() if isinstance(camera_token, str) and camera_token.strip() else None
+        self.camera_base_url = camera_base_url
         self.timeout = timeout
         self.printer_model = printer_model or ""
         self._gcodes_path_prefixes: list[str] | None = None
@@ -2882,11 +2886,28 @@ class MoonrakerPrinterClient:
         return self._post_control("printer/print/resume", {"RUNNING"})
 
 
+def _snapmaker_camera_base_url(printer: Any) -> str | None:
+    """Printer web origin for the U1 camera socket.
+
+    ``monitor.jpg`` and ``camera.start_monitor`` live on the printer's own web
+    port. Moonraker's API port (usually 7125) is a different service.
+    """
+    ip = getattr(printer, "ip_address", None)
+    if not isinstance(ip, str) or not ip.strip():
+        return None
+    api = getattr(printer, "api_url", None) or ""
+    scheme = "https" if str(api).lower().startswith("https") else "http"
+    return f"{scheme}://{ip.strip()}"
+
+
 def create_moonraker_client(printer: Any, **callbacks: Any) -> MoonrakerPrinterClient:  # noqa: ARG001
     base_url = printer.api_url or f"http://{printer.ip_address}:7125"
+    camera_token = getattr(printer, "camera_token", None)
     return MoonrakerPrinterClient(
         base_url=base_url,
         auth_token=getattr(printer, "auth_token", None),
+        camera_token=camera_token if isinstance(camera_token, str) else None,
+        camera_base_url=_snapmaker_camera_base_url(printer),
         printer_model=getattr(printer, "model", None),
         on_state_change=callbacks.get("on_state_change"),
         on_print_start=callbacks.get("on_print_start"),

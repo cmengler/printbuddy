@@ -9330,6 +9330,7 @@ export function AddPrinterModal({
     provider: 'bambu',
     api_url: '',
     auth_token: '',
+    camera_token: '',
     model: '',
     location: '',
     auto_archive: true,
@@ -9420,6 +9421,7 @@ export function AddPrinterModal({
       access_code: isHttpProvider ? (form.access_code?.trim() || undefined) : form.access_code,
       api_url: isHttpProvider ? apiUrl : undefined,
       auth_token: isHttpProvider ? ((form.auth_token || '').trim() || undefined) : undefined,
+      camera_token: isMoonrakerProvider ? ((form.camera_token || '').trim() || undefined) : undefined,
       external_camera_url: externalCameraUrl || undefined,
       external_camera_type: externalCameraUrl ? inferExternalCameraType(externalCameraUrl) : undefined,
       external_camera_enabled: isHttpProvider && Boolean(externalCameraUrl),
@@ -10063,6 +10065,22 @@ export function AddPrinterModal({
                     placeholder="Bearer token if Moonraker auth is enabled"
                   />
                 </div>
+                {(form.model || '').trim().toLowerCase() === 'snapmaker u1' && (
+                  <div>
+                    <label className="block text-sm text-bambu-gray mb-1">Snapmaker camera token</label>
+                    <input
+                      type="password"
+                      className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
+                      value={form.camera_token || ''}
+                      onChange={(e) => setForm({ ...form, camera_token: e.target.value })}
+                      placeholder="Token for the camera websocket"
+                      autoComplete="off"
+                    />
+                    <p className="text-xs text-bambu-gray mt-1">
+                      Used to wake the U1 camera. This is separate from the Moonraker API token.
+                    </p>
+                  </div>
+                )}
               </>
             )}
             {isPrusaLinkProvider && (
@@ -10611,6 +10629,7 @@ function EditPrinterModal({
     ip_address: printer.ip_address,
     api_url: printer.api_url || '',
     access_code: '',
+    camera_token: '',
     model: printer.model || '',
     location: printer.location || '',
     power_watts: printer.power_watts != null ? String(printer.power_watts) : '',
@@ -10695,6 +10714,10 @@ function EditPrinterModal({
       }
     } else if (form.access_code) {
       data.access_code = form.access_code;
+    }
+    const cameraToken = form.camera_token.trim();
+    if (cameraToken && (form.model || '').trim().toLowerCase() === 'snapmaker u1') {
+      data.camera_token = cameraToken;
     }
     updateMutation.mutate(data);
   };
@@ -10837,6 +10860,25 @@ function EditPrinterModal({
               />
               <PrinterModelImagePreview model={form.model} />
             </div>
+            {(form.model || '').trim().toLowerCase() === 'snapmaker u1' && (
+              <div>
+                <label htmlFor="edit_camera_token" className="block text-sm text-bambu-gray mb-1">
+                  Snapmaker camera token
+                </label>
+                <input
+                  id="edit_camera_token"
+                  type="password"
+                  className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
+                  value={form.camera_token}
+                  onChange={(e) => setForm({ ...form, camera_token: e.target.value })}
+                  placeholder="Leave blank to keep the saved token"
+                  autoComplete="off"
+                />
+                <p className="text-xs text-bambu-gray mt-1">
+                  Wakes the U1 camera. Separate from the Moonraker API token. Leave blank to keep the saved token.
+                </p>
+              </div>
+            )}
             <PrinterCustomImageControl printer={printer} />
             <div>
               <label className="block text-sm text-bambu-gray mb-1">Location / Group</label>

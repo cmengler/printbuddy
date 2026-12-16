@@ -2116,9 +2116,41 @@ async def assign_spoolman_slot(
     # Auto-configure Bambu AMS/external slots via MQTT (best-effort; slot assignment is already persisted).
     # Non-Bambu loaded-spool assignments (PrusaLink/Klipper/Elegoo SDCP) are local/Spoolman
     # accounting state only; never route them into Bambu-only AMS commands.
+    # A Snapmaker U1 toolhead is the exception: its filament identity goes out
+    # as SET_PRINT_FILAMENT_CONFIG, and it must not also be sent as a Bambu slot.
+    from backend.app.services.u1_filament import apply_u1_toolhead_config, is_snapmaker_u1, u1_filament_identity
+
+    configuring_u1 = is_snapmaker_u1(printer.model)
+    if configuring_u1:
+        identity = u1_filament_identity(
+            brand=mapped.get("brand"),
+            material=mapped.get("material"),
+            subtype=mapped.get("subtype"),
+            rgba=mapped.get("rgba"),
+        )
+        ok, error = apply_u1_toolhead_config(
+            body.printer_id,
+            body.tray_id,
+            vendor=identity["vendor"],
+            filament_type=identity["type"],
+            subtype=identity["subtype"],
+            color=identity["color"],
+        )
+        if not ok:
+            logger.warning(
+                "U1 toolhead config not applied for Spoolman spool %d printer %d tray %d: %s",
+                body.spoolman_spool_id,
+                body.printer_id,
+                body.tray_id,
+                error,
+            )
     try:
         mqtt_client = (
-            printer_manager.get_client(body.printer_id) if _is_bambu_slot_configuration_provider(printer) else None
+            None
+            if configuring_u1
+            else printer_manager.get_client(body.printer_id)
+            if _is_bambu_slot_configuration_provider(printer)
+            else None
         )
         if mqtt_client:
             # Spoolman's material is free text, so it arrives as whatever the

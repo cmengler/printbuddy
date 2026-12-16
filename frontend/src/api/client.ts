@@ -534,6 +534,8 @@ export interface AMSTray {
   filament_spool_brand?: string | null;
   filament_spool_material?: string | null;
   filament_spool_color_name?: string | null;
+  /** Snapmaker U1 print_task_config vendor for this toolhead. */
+  vendor?: string | null;
 }
 
 export interface AMSUnit {
@@ -8051,6 +8053,8 @@ export const api = {
       // Orca Cloud profile the slot is set to; the backend looks up its
       // filament id when tray_info_idx is empty (#3216).
       orca_profile_id?: string;
+      vendor?: string;
+      subtype?: string;
     }
   ) => {
     const params = new URLSearchParams({
@@ -8077,6 +8081,12 @@ export const api = {
     }
     if (config.orca_profile_id) {
       params.set('orca_profile_id', config.orca_profile_id);
+    }
+    if (config.vendor) {
+      params.set('vendor', config.vendor);
+    }
+    if (config.subtype) {
+      params.set('subtype', config.subtype);
     }
     return request<{
       success: boolean;

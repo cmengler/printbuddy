@@ -3773,6 +3773,8 @@ async def configure_ams_slot(
     kprofile_setting_id: str = Query(""),
     k_value: float = Query(0.0),
     orca_profile_id: str = Query(""),
+    vendor: str = Query(""),
+    subtype: str = Query(""),
     db: AsyncSession = Depends(get_db, scope="function"),
     current_user: User | None = RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_CONTROL),
 ):
@@ -3828,10 +3830,37 @@ async def configure_ams_slot(
     if not printer:
         raise HTTPException(status_code=404, detail="Printer not found")
     if _is_snapmaker_u1_printer(printer):
-        raise HTTPException(
-            status_code=409,
-            detail="Snapmaker U1 filament configuration is managed on the printer; use Assign Spool to link inventory.",
+        from backend.app.services.u1_filament import apply_u1_toolhead_config, u1_filament_identity
+
+        # Vendor, type, and subtype are what the toolhead stores. tray_info_idx,
+        # setting_id, and the K-profile arguments are Bambu slot fields and are
+        # not sent.
+        identity = u1_filament_identity(brand=vendor, material=tray_type, subtype=subtype, rgba=tray_color)
+        ok, error = apply_u1_toolhead_config(
+            printer_id,
+            tray_id,
+            vendor=identity["vendor"],
+            filament_type=identity["type"],
+            subtype=identity["subtype"],
+            color=identity["color"],
         )
+        if error == "printing":
+            raise HTTPException(
+                status_code=409,
+                detail="The printer is printing; configure the toolhead once it is idle",
+            )
+        if not ok:
+            raise HTTPException(status_code=400, detail=error or "Failed to configure toolhead")
+        return {
+            "success": True,
+            "message": (
+                f"Configured toolhead {tray_id + 1} with "
+                f"{identity['vendor']} {identity['type']} {identity['subtype']}"
+            ),
+            "tray_info_idx": "",
+            "orca_fallback_reason": "",
+            "k_value_unsent": False,
+        }
 
     # Get MQTT client for this printer
     client = printer_manager.get_client(printer_id)

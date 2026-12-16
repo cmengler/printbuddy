@@ -281,8 +281,6 @@ describe('PrintersPage - AMS load/unload (#891)', () => {
   });
 
   it('CFS slot exposes assign without unsafe RFID or unverified load controls', async () => {
-    const user = userEvent.setup();
-
     server.use(
       http.get('/api/v1/printers/', () => HttpResponse.json([mockK2Printer])),
       http.get('/api/v1/printers/:id/status', () => HttpResponse.json(mockIdleStatusWithCfs)),
@@ -292,14 +290,14 @@ describe('PrintersPage - AMS load/unload (#891)', () => {
 
     await waitFor(() => {
       expect(screen.getByText('CFS T1')).toBeInTheDocument();
-      expect(document.querySelectorAll('[title="Slot options"]').length).toBeGreaterThan(0);
+      expect(screen.getAllByTestId('filament-slot').length).toBeGreaterThan(1);
     });
+    expect(document.querySelectorAll('[title="Slot options"]').length).toBe(0);
 
-    const menuButtons = document.querySelectorAll<HTMLButtonElement>('[title="Slot options"]');
-    await user.click(menuButtons[1]);
+    fireEvent.mouseEnter(screen.getAllByTestId('filament-slot')[1]);
 
     await waitFor(() => {
-      expect(screen.getByText('Assign')).toBeInTheDocument();
+      expect(screen.getByText('Assign Spool')).toBeInTheDocument();
       expect(screen.queryByText(/Re-read/i)).not.toBeInTheDocument();
       expect(screen.queryByText('Load')).not.toBeInTheDocument();
       expect(screen.queryByText('Unload')).not.toBeInTheDocument();
@@ -309,7 +307,7 @@ describe('PrintersPage - AMS load/unload (#891)', () => {
   it('K2-OpenHost CFS slot exposes Load and Unload through the BOX_* driver', async () => {
     const user = userEvent.setup();
     let loadedTray: string | null = null;
-    let unloadCalled = false;
+    let unloadUrl: string | null = null;
     const openHostStatus = {
       ...mockIdleStatusWithCfs,
       ams: [{ ...mockIdleStatusWithCfs.ams[0], id: 1, name: 'CFS T2', module_type: 'k2oh_cfs' }],
@@ -322,8 +320,8 @@ describe('PrintersPage - AMS load/unload (#891)', () => {
         loadedTray = new URL(request.url).searchParams.get('tray_id');
         return HttpResponse.json({ success: true, message: 'Loading filament' });
       }),
-      http.post('/api/v1/printers/:id/ams/unload', () => {
-        unloadCalled = true;
+      http.post('/api/v1/printers/:id/ams/unload', ({ request }) => {
+        unloadUrl = request.url;
         return HttpResponse.json({ success: true, message: 'Unloading filament' });
       }),
     );
@@ -332,24 +330,21 @@ describe('PrintersPage - AMS load/unload (#891)', () => {
 
     await waitFor(() => {
       expect(screen.getByText('CFS T2')).toBeInTheDocument();
-      expect(document.querySelectorAll('[title="Slot options"]').length).toBeGreaterThan(0);
+      expect(screen.getAllByTestId('filament-slot').length).toBeGreaterThan(3);
     });
+    expect(document.querySelectorAll('[title="Slot options"]').length).toBe(0);
 
     // CFS T2, fourth slot -> tray_id = 1*4 + 3 = 7
-    let menuButtons = document.querySelectorAll<HTMLButtonElement>('[title="Slot options"]');
-    await user.click(menuButtons[3]);
-    await waitFor(() => {
-      expect(screen.getByText('Load')).toBeInTheDocument();
-      expect(screen.queryByText(/Re-read/i)).not.toBeInTheDocument();
-    });
+    const slots = screen.getAllByTestId('filament-slot');
+    await hoverSlot(slots[3]);
+    expect(screen.queryByText(/Re-read/i)).not.toBeInTheDocument();
     await user.click(screen.getByText('Load'));
     await waitFor(() => expect(loadedTray).toBe('7'));
 
-    menuButtons = document.querySelectorAll<HTMLButtonElement>('[title="Slot options"]');
-    await user.click(menuButtons[3]);
-    await waitFor(() => expect(screen.getByText('Unload')).toBeInTheDocument());
+    await hoverSlot(slots[3]);
     await user.click(screen.getByText('Unload'));
-    await waitFor(() => expect(unloadCalled).toBe(true));
+    await waitFor(() => expect(unloadUrl).not.toBeNull());
+    expect(new URL(unloadUrl!).searchParams.get('tray_id')).toBeNull();
   });
 
   it('K2 AMS fallback status is treated as CFS for slot controls and assignment', async () => {
@@ -368,25 +363,25 @@ describe('PrintersPage - AMS load/unload (#891)', () => {
 
     await waitFor(() => {
       expect(screen.getByText('CFS T1')).toBeInTheDocument();
-      expect(document.querySelectorAll('[title="Slot options"]').length).toBeGreaterThan(0);
+      expect(screen.getAllByTestId('filament-slot').length).toBeGreaterThan(0);
     });
+    expect(document.querySelectorAll('[title="Slot options"]').length).toBe(0);
 
-    const menuButtons = document.querySelectorAll<HTMLButtonElement>('[title="Slot options"]');
-    await user.click(menuButtons[0]);
+    fireEvent.mouseEnter(screen.getAllByTestId('filament-slot')[0]);
 
     await waitFor(() => {
-      expect(screen.getByText('Assign')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Assign Spool' })).toBeInTheDocument();
       expect(screen.queryByText(/Re-read/i)).not.toBeInTheDocument();
       expect(screen.queryByText('Load')).not.toBeInTheDocument();
       expect(screen.queryByText('Unload')).not.toBeInTheDocument();
     });
 
-    await user.click(screen.getByText('Assign'));
+    await user.click(screen.getByRole('button', { name: 'Assign Spool' }));
     expect(await screen.findByRole('heading', { name: 'Assign Spool' })).toBeInTheDocument();
     expect(await screen.findByText('Create spool from slot')).toBeInTheDocument();
   });
 
-  it('CFS slot menu exposes assign spool so local quick-create is reachable from the printer card', async () => {
+  it('CFS slot hover card exposes assign spool so local quick-create is reachable from the printer card', async () => {
     const user = userEvent.setup();
 
     server.use(
@@ -402,14 +397,14 @@ describe('PrintersPage - AMS load/unload (#891)', () => {
 
     await waitFor(() => {
       expect(screen.getByText('CFS T1')).toBeInTheDocument();
-      expect(document.querySelectorAll('[title="Slot options"]').length).toBeGreaterThan(0);
+      expect(screen.getAllByTestId('filament-slot').length).toBeGreaterThan(1);
     });
+    expect(document.querySelectorAll('[title="Slot options"]').length).toBe(0);
 
-    const menuButtons = document.querySelectorAll<HTMLButtonElement>('[title="Slot options"]');
-    await user.click(menuButtons[1]);
+    fireEvent.mouseEnter(screen.getAllByTestId('filament-slot')[1]);
 
-    await waitFor(() => expect(screen.getByText('Assign')).toBeInTheDocument());
-    await user.click(screen.getByText('Assign'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Assign Spool' })).toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: 'Assign Spool' }));
 
     expect(await screen.findByRole('heading', { name: 'Assign Spool' })).toBeInTheDocument();
     expect(await screen.findByText('Create spool from slot')).toBeInTheDocument();

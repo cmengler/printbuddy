@@ -663,6 +663,51 @@ def _moonraker_url_candidates(base_url: str) -> list[str]:
     return candidates
 
 
+_U1_GCODE_CUT = "#*;"
+
+
+def _u1_gcode_quoted(value: str) -> str:
+    """Quote a SET_PRINT_FILAMENT_CONFIG argument.
+
+    Klipper cuts a command line at ``#``, ``*``, and ``;``. A space in a brand
+    has to be quoted or the rest of the line is read as the next parameter.
+    """
+    if any(char in value for char in _U1_GCODE_CUT) or "\n" in value or "\r" in value:
+        raise ValueError("Filament value cannot contain #, *, or ;")
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _u1_color_rgba(color: str) -> str:
+    raw = (color or "").strip().lstrip("#").upper()
+    if len(raw) == 6:
+        raw = f"{raw}FF"
+    if len(raw) != 8 or any(char not in "0123456789ABCDEF" for char in raw):
+        raise ValueError("Filament color must be RRGGBB or RRGGBBAA hex")
+    return raw
+
+
+def set_print_filament_config_script(
+    extruder: int,
+    vendor: str,
+    filament_type: str,
+    subtype: str,
+    color: str,
+) -> str:
+    """The stock Snapmaker command that sets one toolhead's filament identity."""
+    if extruder < 0 or extruder > 3:
+        raise ValueError("Toolhead index must be 0-3")
+    return (
+        "SET_PRINT_FILAMENT_CONFIG"
+        f" CONFIG_EXTRUDER={int(extruder)}"
+        f" VENDOR={_u1_gcode_quoted(vendor)}"
+        f" FILAMENT_TYPE={_u1_gcode_quoted(filament_type)}"
+        f" FILAMENT_SUBTYPE={_u1_gcode_quoted(subtype)}"
+        f" FILAMENT_COLOR_RGBA={_u1_color_rgba(color)}"
+        " FORCE=1 SAVE=1"
+    )
+
+
 def _moonraker_error_message(exc: httpx.HTTPStatusError) -> str:
     """Klipper's own error text from a failed Moonraker request (e.g. a gcode error)."""
     try:
@@ -2604,6 +2649,44 @@ class MoonrakerPrinterClient:
         root = str(storage or "gcodes").strip().strip("/") or "gcodes"
         normalized = self._normalize_gcodes_path(remote_path)
         self._post("server/files/delete_file", {"path": f"{root}/{normalized}"})
+        return True
+
+    def set_print_filament_config(
+        self,
+        extruder: int,
+        vendor: str,
+        filament_type: str,
+        subtype: str,
+        color: str,
+    ) -> bool:
+        """Set one Snapmaker U1 toolhead's vendor, type, subtype, and color.
+
+        ``FORCE=1`` overwrites a slot the printer marked official. The firmware
+        then clears that official flag and zeroes the SKU. ``SAVE=1`` persists
+        the edit. A firmware refusal stays on ``last_error``.
+        """
+        self.last_error = None
+        try:
+            script = set_print_filament_config_script(extruder, vendor, filament_type, subtype, color)
+        except ValueError as exc:
+            self.last_error = str(exc)
+            return False
+        try:
+            self._post("printer/gcode/script", {"script": script})
+        except httpx.HTTPStatusError as exc:
+            self.last_error = _moonraker_error_message(exc)
+            logger.warning("U1 filament config refused: %s", self.last_error)
+            return False
+        except httpx.ReadTimeout:
+            try:
+                self.request_status_update()
+            except Exception:
+                logger.debug("U1 status refresh after filament config timed out", exc_info=True)
+            return True
+        try:
+            self.request_status_update()
+        except Exception:
+            logger.debug("U1 status refresh after filament config failed", exc_info=True)
         return True
 
     def send_gcode(self, script: str) -> bool:

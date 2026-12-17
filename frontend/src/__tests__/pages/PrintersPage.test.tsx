@@ -289,8 +289,8 @@ describe('PrintersPage', () => {
       expect(within(filamentSection).queryByText('In extruder')).toBeNull();
     });
 
-    it('lets Snapmaker U1 users assign a Spoolman spool from a spool slot menu', async () => {
-      const user = userEvent.setup();
+    it('lets Snapmaker U1 users assign a Spoolman spool from the slot hover card', async () => {
+      phase14HoverCardProps.length = 0;
       server.use(
         http.get('/api/v1/printers/', () => HttpResponse.json([{
           ...mockPrinters[0],
@@ -321,10 +321,15 @@ describe('PrintersPage', () => {
 
       render(<PrintersPage />);
 
-      const card = await screen.findByTestId('printer-card-7');
-      const filamentSection = await within(card).findByTestId('printer-card-section-filaments');
-      await user.click(within(filamentSection).getAllByTitle('Slot options')[0]);
-      expect(await within(filamentSection).findByText('Assign')).not.toBeNull();
+      await screen.findByTestId('printer-card-7');
+      await waitFor(() => {
+        const assignable = phase14HoverCardProps.filter((props) => {
+          const inventory = props.inventory as { onAssignSpool?: () => void } | undefined;
+          return typeof inventory?.onAssignSpool === 'function';
+        });
+        expect(assignable.length).toBeGreaterThan(0);
+      });
+      expect(document.querySelectorAll('[title="Slot options"]').length).toBe(0);
     });
 
     it('binds Snapmaker SpoolLink filament_spool_id to Spoolman remain without a slot assignment', async () => {

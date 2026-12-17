@@ -212,7 +212,7 @@ import { HeaterHistoryModal } from '../components/HeaterHistoryModal';
 import type { HeaterSensorKind } from '../api/client';
 import { FilamentHoverCard, EmptySlotHoverCard } from '../components/FilamentHoverCard';
 import { AssignSpoolModal } from '../components/AssignSpoolModal';
-import { ConfigureAmsSlotModal } from '../components/ConfigureAmsSlotModal';
+import { ConfigureSlotModal } from '../components/ConfigureSlotModal';
 import { useToast } from '../contexts/ToastContext';
 import { ChamberLight } from '../components/icons/ChamberLight';
 import { PlateClearedIcon } from '../components/icons/PlateClearedIcon';
@@ -3199,6 +3199,7 @@ function PrinterCard({
     }
   }, [status?.ams]);
   const amsData = (status?.ams && status.ams.length > 0) ? status.ams : cachedAmsData.current;
+  const isSnapmakerU1Printer = amsData.some(unit => unit.module_type === 'snapmaker_u1');
   // #2532: the K-profile line only exists on slots the printer has actually
   // calibrated. The AMS units and the external-spool group are flex siblings in
   // one row, so on a card that shows a value anywhere, the slots without one
@@ -4677,8 +4678,8 @@ function PrinterCard({
     includeRfid?: boolean;
   }) => {
     const printerBusy = status?.state === 'RUNNING';
-    // AMS load/unload/RFID are Bambu MQTT commands. Snapmaker U1 and K2 CFS
-    // (Moonraker) slots are assignment-only, handled by the slot menu.
+    // RFID, load, and unload here are Bambu MQTT commands. Open-Host CFS and
+    // Qidi use renderCfsQidiSlotActions; plain CFS and Snapmaker U1 have none.
     if (!isBambuProvider) return undefined;
 
     return (
@@ -4732,6 +4733,64 @@ function PrinterCard({
           }}
           disabled={printerBusy || !hasPermission('printers:control')}
           title={printerBusy ? t('printers.bedJog.disabledWhilePrinting') : !hasPermission('printers:control') ? t('printers.permission.noControl') : undefined}
+        >
+          <LogOut className="w-[var(--pc-i3,0.75rem)] h-[var(--pc-i3,0.75rem)]" />
+          {t('printers.ams.unload')}
+        </button>
+      </>
+    );
+  };
+
+  // Open-Host CFS and Qidi load/unload. Not the Bambu handlers: load posts the
+  // global tray id directly, and unload sends no tray id.
+  const renderCfsQidiSlotActions = ({
+    amsId,
+    slotId,
+    hasFilament,
+  }: {
+    amsId: number;
+    slotId: number;
+    hasFilament: boolean;
+  }) => {
+    const printerBusy = status?.state === 'RUNNING';
+    const canControl = hasPermission('printers:control');
+    const controlTitle = printerBusy
+      ? t('printers.bedJog.disabledWhilePrinting')
+      : !canControl
+        ? t('printers.permission.noControl')
+        : undefined;
+    return (
+      <>
+        <button
+          className={`w-full px-2 py-1.5 text-left text-xs flex items-center gap-2 rounded transition-colors ${
+            canControl
+              ? 'text-white hover:bg-bambu-dark-tertiary'
+              : 'text-bambu-gray/50 cursor-not-allowed'
+          }`}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (printerBusy || !canControl || !hasFilament) return;
+            loadAmsTrayMutation.mutate({ trayId: getGlobalTrayId(amsId, slotId, false) });
+          }}
+          disabled={printerBusy || !canControl || !hasFilament}
+          title={controlTitle}
+        >
+          <LogIn className="w-[var(--pc-i3,0.75rem)] h-[var(--pc-i3,0.75rem)]" />
+          {t('printers.ams.load')}
+        </button>
+        <button
+          className={`w-full px-2 py-1.5 text-left text-xs flex items-center gap-2 rounded transition-colors ${
+            canControl
+              ? 'text-white hover:bg-bambu-dark-tertiary'
+              : 'text-bambu-gray/50 cursor-not-allowed'
+          }`}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (printerBusy || !canControl) return;
+            unloadAmsMutation.mutate({});
+          }}
+          disabled={printerBusy || !canControl}
+          title={controlTitle}
         >
           <LogOut className="w-[var(--pc-i3,0.75rem)] h-[var(--pc-i3,0.75rem)]" />
           {t('printers.ams.unload')}
@@ -7064,7 +7123,21 @@ function PrinterCard({
                                   </div>
                                 );
 
-                                // Wrapper with menu button, dropdown, and loading overlay (outside hover card)
+                                const slotActions = (isOpenHostCfsUnit || isQidiBoxUnit)
+                                  ? renderCfsQidiSlotActions({
+                                      amsId: ams.id,
+                                      slotId: slotIdx,
+                                      hasFilament: Boolean(tray?.tray_type),
+                                    })
+                                  : isSlotAssignmentOnlyUnit
+                                    ? undefined
+                                    : renderAmsSlotActions({
+                                        amsId: ams.id,
+                                        slotId: slotIdx,
+                                        loadTrayId: ams.id * 4 + slotIdx,
+                                        isRefreshing,
+                                      });
+
                                 return (
                                   <div key={slotIdx} className="relative group w-full" style={filamentSlotStyle}>
                                     {/* Loading overlay during RFID re-read */}
@@ -7073,101 +7146,11 @@ function PrinterCard({
                                         <RefreshCw className="w-[var(--pc-i4,1rem)] h-[var(--pc-i4,1rem)] text-bambu-green animate-spin" />
                                       </div>
                                     )}
-                                    {/* Menu button (CFS / Snapmaker assignment-only units) - appears on hover, hidden when printer busy. Regular AMS slots use the hover-card actions instead. */}
-                                    {status?.state !== 'RUNNING' && isSlotAssignmentOnlyUnit && (
-                                      <button
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          setAmsSlotMenu(
-                                            amsSlotMenu?.amsId === ams.id && amsSlotMenu?.slotId === slotIdx
-                                              ? null
-                                              : { amsId: ams.id, slotId: slotIdx }
-                                          );
-                                        }}
-                                        className="absolute -top-1 -right-1 w-4 h-4 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity z-10 hover:bg-bambu-dark-tertiary"
-                                        title={t('printers.slotOptions')}
-                                      >
-                                        <MoreVertical className="w-2.5 h-2.5 text-bambu-gray" />
-                                      </button>
-                                    )}
-                                    {status?.state !== 'RUNNING' && isSlotAssignmentOnlyUnit && amsSlotMenu?.amsId === ams.id && amsSlotMenu?.slotId === slotIdx && (
-                                      <div className="absolute top-full left-0 mt-1 z-50 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl py-1 min-w-[120px]">
-                                        {supportsSpoolAssignment && (
-                                          <button
-                                            className="w-full px-3 py-1.5 text-left text-xs flex items-center gap-2 text-white hover:bg-bambu-dark-tertiary"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              setAssignSpoolModal({
-                                                printerId: printer.id,
-                                                amsId: ams.id,
-                                                trayId: slotIdx,
-                                                trayInfo: {
-                                                  type: tray?.tray_type || filamentData?.profile || '',
-                                                  material: tray?.tray_type ?? undefined,
-                                                  profile: filamentData?.profile || tray?.tray_type || '',
-                                                  color: tray?.tray_color || filamentData?.colorHex || '',
-                                                  location: `${amsDisplayLabel} - Slot ${slotIdx + 1}`,
-                                                },
-                                              });
-                                              setAmsSlotMenu(null);
-                                            }}
-                                          >
-                                            <AssignSpoolIcon className="w-3 h-3" />
-                                            {t('common.assign', 'Assign')}
-                                          </button>
-                                        )}
-                                        {(isOpenHostCfsUnit || isQidiBoxUnit) && (
-                                          <>
-                                            <button
-                                              className={`w-full px-3 py-1.5 text-left text-xs flex items-center gap-2 ${
-                                                hasPermission('printers:control')
-                                                  ? 'text-white hover:bg-bambu-dark-tertiary'
-                                                  : 'text-bambu-gray/50 cursor-not-allowed'
-                                              }`}
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                if (!hasPermission('printers:control')) return;
-                                                loadAmsTrayMutation.mutate({ trayId: getGlobalTrayId(ams.id, slotIdx, false) });
-                                                setAmsSlotMenu(null);
-                                              }}
-                                              disabled={!hasPermission('printers:control') || !tray?.tray_type}
-                                              title={!hasPermission('printers:control') ? t('printers.permission.noControl') : undefined}
-                                            >
-                                              <LogIn className="w-3 h-3" />
-                                              {t('printers.ams.load')}
-                                            </button>
-                                            <button
-                                              className={`w-full px-3 py-1.5 text-left text-xs flex items-center gap-2 ${
-                                                hasPermission('printers:control')
-                                                  ? 'text-white hover:bg-bambu-dark-tertiary'
-                                                  : 'text-bambu-gray/50 cursor-not-allowed'
-                                              }`}
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                if (!hasPermission('printers:control')) return;
-                                                unloadAmsMutation.mutate({});
-                                                setAmsSlotMenu(null);
-                                              }}
-                                              disabled={!hasPermission('printers:control')}
-                                              title={!hasPermission('printers:control') ? t('printers.permission.noControl') : undefined}
-                                            >
-                                              <LogOut className="w-3 h-3" />
-                                              {t('printers.ams.unload')}
-                                            </button>
-                                          </>
-                                        )}
-                                      </div>
-                                    )}
                                     {/* Hover card wraps only the visual content */}
                                     {filamentData ? (
                                       <FilamentHoverCard
                                         data={filamentData}
-                                        actions={isSlotAssignmentOnlyUnit ? undefined : renderAmsSlotActions({
-                                          amsId: ams.id,
-                                          slotId: slotIdx,
-                                          loadTrayId: ams.id * 4 + slotIdx,
-                                          isRefreshing,
-                                        })}
+                                        actions={slotActions}
                                         spoolman={{
                                           enabled: spoolmanEnabled,
                                           // #1457: slot assignment is the user's most explicit action — it must
@@ -7260,7 +7243,7 @@ function PrinterCard({
                                           };
                                         })()}
                                         configureSlot={{
-                                          enabled: hasPermission('printers:control') && !isSlotAssignmentOnlyUnit,
+                                          enabled: hasPermission('printers:control') && (!isSlotAssignmentOnlyUnit || isSnapmakerU1Unit),
                                           onConfigure: () => setConfigureSlotModal({
                                             amsId: ams.id,
                                             trayId: slotIdx,
@@ -7280,17 +7263,15 @@ function PrinterCard({
                                       <EmptySlotHoverCard
                                         kind={emptyKind ?? undefined}
                                         assigned={pending ?? undefined}
-                                        actions={isSlotAssignmentOnlyUnit ? undefined : renderAmsSlotActions({
-                                          amsId: ams.id,
-                                          slotId: slotIdx,
-                                          loadTrayId: ams.id * 4 + slotIdx,
-                                          isRefreshing,
-                                        })}
+                                        actions={slotActions}
                                         configureSlot={{
-                                          enabled: hasPermission('printers:control') && !isSlotAssignmentOnlyUnit,
+                                          enabled: hasPermission('printers:control') && (!isSlotAssignmentOnlyUnit || isSnapmakerU1Unit),
                                           onConfigure: () => setConfigureSlotModal({
                                             amsId: ams.id,
                                             trayId: slotIdx,
+                                            trayType: tray?.tray_type || undefined,
+                                            trayColor: tray?.tray_color || undefined,
+                                            traySubBrands: tray?.tray_sub_brands || undefined,
                                             extruderId: resolveSlotExtruder(ams.id, tray?.id ?? 0, amsExtruderMap, amsSwitchInlet),
                                           }),
                                         }}
@@ -8975,7 +8956,8 @@ function PrinterCard({
 
       {/* Configure AMS Slot Modal */}
       {configureSlotModal && (
-        <ConfigureAmsSlotModal
+        <ConfigureSlotModal
+          snapmaker={isSnapmakerU1Printer}
           isOpen={!!configureSlotModal}
           onClose={() => setConfigureSlotModal(null)}
           printerId={printer.id}

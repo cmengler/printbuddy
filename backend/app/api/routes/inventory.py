@@ -2462,7 +2462,21 @@ async def assign_spool(
     printer = printer_result.scalar_one_or_none()
     if not printer:
         raise HTTPException(404, "Printer not found")
-    is_assignment_only_slot = (printer.model or "").strip().lower() == "snapmaker u1"
+    from backend.app.services.u1_filament import apply_u1_toolhead_config, is_snapmaker_u1, u1_filament_identity
+
+    is_snapmaker_u1_printer = is_snapmaker_u1(printer.model)
+    is_assignment_only_slot = is_snapmaker_u1_printer
+    # Captured before commit: the session expires the spool row afterwards.
+    u1_config = (
+        u1_filament_identity(
+            brand=spool.brand,
+            material=spool.material,
+            subtype=spool.subtype,
+            rgba=spool.rgba,
+        )
+        if is_snapmaker_u1_printer and not is_local_tool_assignment
+        else None
+    )
 
     # 2. Get current AMS tray state for fingerprint + existing filament ID.
     # tray_state: Bambu firmware reports 11=loaded, 9=empty, 10=spool present
@@ -2610,6 +2624,44 @@ async def assign_spool(
             data.tray_id,
             ", ".join(f"printer {p} AMS{a}-T{t}" for p, a, t in vacated),
         )
+
+    if u1_config is not None:
+        configured, error = apply_u1_toolhead_config(
+            data.printer_id,
+            data.tray_id,
+            vendor=u1_config["vendor"],
+            filament_type=u1_config["type"],
+            subtype=u1_config["subtype"],
+            color=u1_config["color"],
+        )
+        if not configured:
+            logger.warning(
+                "U1 toolhead config not applied for spool %d printer %d tray %d: %s",
+                data.spool_id,
+                data.printer_id,
+                data.tray_id,
+                error,
+            )
+        result = await db.execute(
+            select(SpoolAssignment)
+            .options(
+                selectinload(SpoolAssignment.spool).selectinload(Spool.k_profiles),
+                selectinload(SpoolAssignment.printer),
+            )
+            .where(SpoolAssignment.id == assignment.id)
+        )
+        response = SpoolAssignmentResponse.model_validate(result.scalar_one())
+        response.configured = configured
+        response.pending_config = not configured
+        await ws_manager.broadcast(
+            {
+                "type": "spool_assignment_changed",
+                "printer_id": data.printer_id,
+                "ams_id": data.ams_id,
+                "tray_id": data.tray_id,
+            }
+        )
+        return response
 
     if is_local_tool_assignment or is_assignment_only_slot:
         result = await db.execute(

@@ -2038,16 +2038,22 @@ class TestConfigureAMSSlotAPI:
 
     @pytest.mark.asyncio
     @pytest.mark.integration
-    async def test_snapmaker_u1_configure_returns_capability_error_without_bambu_command(
+    async def test_snapmaker_u1_configure_reports_not_connected_without_bambu_command(
         self, async_client: AsyncClient, printer_factory
     ):
-        """U1 slot state is printer-owned and must never reach Bambu MQTT methods."""
+        """A disconnected U1 has nothing to write, and configure must not fall through to Bambu MQTT."""
         printer = await printer_factory(name="Snapmaker U1", provider="moonraker", model="Snapmaker U1")
-        client = MagicMock()
+        bambu = MagicMock()
+        moonraker = MagicMock()
+        moonraker.get_client.return_value = None
+        moonraker.get_status.return_value = None
 
-        with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
-            mock_pm.get_client.return_value = None
-            mock_pm.get_status.return_value = None
+        with (
+            patch("backend.app.services.printer_manager.printer_manager", moonraker),
+            patch("backend.app.api.routes.printers.printer_manager") as route_manager,
+        ):
+            # The Bambu client is what the route would use if the U1 branch were skipped.
+            route_manager.get_client.return_value = bambu
             response = await async_client.post(
                 f"/api/v1/printers/{printer.id}/slots/0/0/configure",
                 params={
@@ -2060,9 +2066,9 @@ class TestConfigureAMSSlotAPI:
                 },
             )
 
-        assert response.status_code == 409
-        assert "snapmaker" in response.json()["detail"].lower()
-        client.ams_set_filament_setting.assert_not_called()
+        assert response.status_code == 400
+        assert "not connected" in response.json()["detail"].lower()
+        bambu.ams_set_filament_setting.assert_not_called()
 
     @pytest.mark.asyncio
     @pytest.mark.integration

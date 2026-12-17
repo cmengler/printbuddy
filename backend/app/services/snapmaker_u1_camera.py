@@ -18,12 +18,12 @@ import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from enum import Enum
-from typing import Any
+from typing import Any, TypeGuard
 from urllib.parse import quote, urlparse
 
 import httpx
@@ -283,7 +283,7 @@ def _rpc_error_text(error: Any) -> str:
     return text[:300]
 
 
-def _task_alive(task: asyncio.Task[Any] | None) -> bool:
+def _task_alive(task: asyncio.Task[Any] | None) -> TypeGuard[asyncio.Task[Any]]:
     return task is not None and not task.done()
 
 
@@ -413,7 +413,7 @@ class CameraController:
                 name=f"snapmaker-camera-health-{self.printer_id}",
             )
 
-    def _spawn(self, coro: Awaitable[None]) -> None:
+    def _spawn(self, coro: Coroutine[Any, Any, None]) -> None:
         task = asyncio.create_task(coro, name=f"snapmaker-camera-activate-{self.printer_id}")
         self._background.add(task)
         task.add_done_callback(self._background.discard)

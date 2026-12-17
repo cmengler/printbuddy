@@ -8,7 +8,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor, within, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { render } from '../utils';
-import { ConfigureAmsSlotModal } from '../../components/ConfigureAmsSlotModal';
+import { ConfigureAmsSlotModal, ConfigureSnapmakerSlotModal } from '../../components/ConfigureSlotModal';
 import { api } from '../../api/client';
 
 vi.mock('../../api/client', () => ({
@@ -142,5 +142,57 @@ describe('ConfigureAmsSlotModal reset wiring', () => {
     render(<ConfigureAmsSlotModal {...props(2, 3, 9, state)} />);
 
     expect(await screen.findByRole('button', { name: /Reset Slot/ })).toBeEnabled();
+  });
+});
+
+describe('ConfigureSnapmakerSlotModal', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    Element.prototype.scrollIntoView = vi.fn();
+    mocked.getPrinterStatus.mockResolvedValue({});
+    mocked.getSettings.mockResolvedValue({});
+    mocked.getSlicerPrinterModels.mockResolvedValue({});
+    mocked.getCloudSettings.mockResolvedValue({
+      filament: [{ setting_id: 'GFSL05_09', name: 'Bambu PLA Basic @BBL X1C', filament_id: 'GFL05' }],
+    });
+    mocked.getKProfiles.mockResolvedValue({ profiles: [] });
+    mocked.getLocalPresets.mockResolvedValue({ filament: [] });
+    mocked.orcaCloudListProfiles.mockResolvedValue({ filament: [], printer: [], process: [] });
+    mocked.getBuiltinFilaments.mockResolvedValue([]);
+    mocked.searchColors.mockResolvedValue([]);
+    mocked.getColorCatalog.mockResolvedValue([]);
+    mocked.configureAmsSlot.mockResolvedValue({ success: true, tray_info_idx: 'GFL05' });
+    mocked.saveSlotPreset.mockResolvedValue({ success: true });
+  });
+
+  it('hides Reset, does not load K profiles, and sends vendor and subtype', async () => {
+    const user = userEvent.setup();
+    render(
+      <ConfigureSnapmakerSlotModal
+        {...props(0, 1)}
+        slotInfo={{
+          amsId: 0,
+          trayId: 1,
+          trayType: 'PLA',
+          trayColor: 'FF0000',
+          traySubBrands: 'PLA Basic',
+          savedPresetId: 'GFSL05_09',
+        }}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: /Reset Slot/ })).toBeNull();
+    await screen.findByText('Bambu PLA Basic @BBL X1C');
+    expect(screen.queryByText(/K Profile/)).toBeNull();
+    const configure = screen.getByRole('button', { name: /Configure Slot/i });
+    await waitFor(() => expect(configure).toBeEnabled());
+    await user.click(configure);
+
+    await waitFor(() => expect(mocked.configureAmsSlot).toHaveBeenCalledTimes(1));
+    expect(mocked.getKProfiles).not.toHaveBeenCalled();
+    expect(mocked.configureAmsSlot.mock.calls[0][3]).toMatchObject({
+      vendor: 'Bambu',
+      subtype: 'Basic',
+    });
   });
 });

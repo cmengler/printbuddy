@@ -1,7 +1,7 @@
-import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import { useState, useMemo, useEffect, useCallback, useRef, type ComponentType } from 'react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { X, Loader2, Settings2, ChevronDown, CheckCircle2, RotateCcw } from 'lucide-react';
+import { X, Loader2, Settings2, CheckCircle2, RotateCcw } from 'lucide-react';
 import { api } from '../api/client';
 import type { KProfile } from '../api/client';
 import { matchesPrinterModelSuffix, presetCompatibility, buildCompatibilityIndex, extractPresetModel } from '../utils/slicerPrinterMatch';
@@ -12,13 +12,13 @@ import { ConfirmModal } from './ConfirmModal';
 import { getAmsLabel } from '../utils/amsHelpers';
 import { getSwatchStyle } from '../utils/colors';
 import { useCancellableTimeout } from '../hooks/useCancellableTimeout';
-import { flowApplies, flowLabel, normaliseFlow } from '../utils/nozzleFlow';
 import { useToast } from '../contexts/ToastContext';
 import { ACTIVE_PRINT_STATES } from '../utils/printer';
 import { externalTrayId, isH3cModel, rackExternalLabel } from '../utils/trayIds';
 import { MATERIAL_TYPES, parsePresetName } from '../utils/parsePresetName';
 import { FilamentColorField } from './filament/FilamentColorField';
 import { FilamentPresetList } from './filament/FilamentPresetList';
+import { BambuKProfileSelect, type KProfileSelectProps } from './filament/BambuKProfileSelect';
 
 interface SlotInfo {
   amsId: number;
@@ -33,7 +33,7 @@ interface SlotInfo {
 }
 
 
-interface ConfigureAmsSlotModalProps {
+interface ConfigureSlotModalProps {
   isOpen: boolean;
   onClose: () => void;
   printerId: number;
@@ -44,75 +44,16 @@ interface ConfigureAmsSlotModalProps {
   fullScreen?: boolean;
   // The printer's gcode state; a reset is refused while a print is loaded.
   printerState?: string | null;
-  // Snapmaker U1 stores vendor, type, subtype, and color. The dialog stays the
-  // AMS one; K and reset have no command on that printer.
-  snapmakerU1?: boolean;
+  // Present when this printer can clear a slot. The footer alignment follows it.
+  showResetButton?: boolean;
+  // Present when this printer has a calibration table to bind. Omitted, the
+  // dialog does not fetch K profiles.
+  KProfileSelect?: ComponentType<KProfileSelectProps>;
+  // Present when the configure command takes the preset's vendor and subtype.
+  sendFilamentIdentity?: boolean;
 }
 
-// Identity of a K-profile inside the picker. Both profile lists are
-// deduplicated on name+k_value, so this is unique across the whole option set
-// — unlike the bare name, which two profiles can share (#2710).
-// Option identity. The extruder has to be in here: the printer's calibration
-// table is numbered per nozzle, so one filament calibrated on both hotends gives
-// two profiles with the same name — and on a Filament Track Switch machine they
-// are both offered, because such a slot can reach either nozzle. Keying on
-// name+K alone made the two indistinguishable and, when their K happened to
-// match, silently collapsed them into whichever came first.
-// "[HF] " / "[S] " for a profile measured on a high-flow or standard nozzle;
-// nothing where the printer declares no flow (an X1C declares none).
-function kProfileFlowPrefix(profile: KProfile): string {
-  const label = flowLabel(normaliseFlow(profile.nozzle_id));
-  return label ? `[${label}] ` : '';
-}
-
-function kProfileOptionValue(profile: KProfile): string {
-  return `${profile.extruder_id ?? 0}|${profile.name}|${profile.k_value}`;
-}
-
-/**
- * Does the printer file its calibration table per hotend?
- *
- * It is not a property of the machine but of the table it sent. When the
- * slot's own hotend appears in it, an index means "entry N of *that* hotend's
- * table" and the tagging is load-bearing. When the hotend appears nowhere, the
- * tagging says nothing about this slot and scoping by it only hides profiles
- * the slot really does use.
- */
-function tableNamesThisHotend(profiles: KProfile[], extruderId: number | undefined): boolean {
-  if (extruderId === undefined) return false;
-  return profiles.some(p => (p.extruder_id ?? 0) === extruderId);
-}
-
-/**
- * The profile a slot's `cali_idx` points at.
- *
- * Scoped to the slot's own hotend where the table names it: on the
- * maintainer's H2C, index 16 is the left hotend's black PLA at K=0.018 and
- * index 15 is the right's at K=0.020, so a right-hand slot bound to 16 must
- * come up empty rather than follow the index into the left's table.
- *
- * Where the table does not name the hotend, the printer is filing one profile
- * per filament instead — an X2D's second AMS points at the same entries as its
- * first — and demanding a match found nothing at all, leaving every slot on
- * that AMS unconfigured with no error (#3044). There the index stands alone.
- */
-function findProfileByCaliIdx(
-  profiles: KProfile[],
-  caliIdx: number,
-  extruderId: number | undefined
-): KProfile | undefined {
-  if (tableNamesThisHotend(profiles, extruderId)) {
-    return profiles.find(p => p.slot_id === caliIdx && (p.extruder_id ?? 0) === extruderId);
-  }
-  return profiles.find(p => p.slot_id === caliIdx);
-}
-
-// Suffix naming the hotend a profile was calibrated on, for printers that have
-// more than one. Empty on single-nozzle machines, where it would be noise.
-function kProfileNozzleSuffix(profile: KProfile, isDualNozzle: boolean, t: (k: string) => string): string {
-  if (!isDualNozzle) return '';
-  return ` \u00b7 ${profile.extruder_id === 1 ? t('common.left') : t('common.right')}`;
-}
+type ConfigureSlotDialogProps = Omit<ConfigureSlotModalProps, 'showResetButton' | 'KProfileSelect' | 'sendFilamentIdentity'>;
 
 // Check if a preset is a user preset (not built-in)
 function isUserPreset(settingId: string): boolean {
@@ -120,8 +61,7 @@ function isUserPreset(settingId: string): boolean {
   return !settingId.startsWith('GF') && !settingId.startsWith('P1');
 }
 
-// Escape regex metacharacters and turn whitespace into ``\s+`` so a literal
-export function ConfigureAmsSlotModal({
+function ConfigureSlotModal({
   isOpen,
   onClose,
   printerId,
@@ -131,8 +71,10 @@ export function ConfigureAmsSlotModal({
   onSuccess,
   fullScreen,
   printerState,
-  snapmakerU1 = false,
-}: ConfigureAmsSlotModalProps) {
+  showResetButton = false,
+  KProfileSelect,
+  sendFilamentIdentity = false,
+}: ConfigureSlotModalProps) {
   const { t } = useTranslation();
   const { showToast } = useToast();
   const [showResetConfirm, setShowResetConfirm] = useState(false);
@@ -209,16 +151,6 @@ export function ConfigureAmsSlotModal({
     queryFn: () => api.getBuiltinFilaments(),
     enabled: isOpen,
     staleTime: Infinity,
-  });
-
-  // Fetch K profiles
-  // A printer that doesn't answer is an error (#3404), after the backend has
-  // already asked it three times: asking again only keeps the dialog loading.
-  const { data: kprofilesData, isLoading: kprofilesLoading, isError: kprofilesUnread } = useQuery({
-    queryKey: ['kprofiles', printerId, nozzleDiameter],
-    queryFn: () => api.getKProfiles(printerId, nozzleDiameter),
-    enabled: isOpen && !!printerId,
-    retry: false,
   });
 
   // Fetch color catalog
@@ -499,8 +431,8 @@ export function ConfigureAmsSlotModal({
         // Also pass the K value directly for extrusion_cali_set command
         k_value: kValue,
         orca_profile_id: isOrca ? orcaSettingId : undefined,
-        vendor: snapmakerU1 ? parsed.brand : undefined,
-        subtype: snapmakerU1 ? parsed.variant : undefined,
+        vendor: sendFilamentIdentity ? parsed.brand : undefined,
+        subtype: sendFilamentIdentity ? parsed.variant : undefined,
       });
 
       if (result.k_value_unsent) {
@@ -745,8 +677,6 @@ export function ConfigureAmsSlotModal({
     };
   }, [selectedPresetId, cloudSettings?.filament, localPresets?.filament, builtinFilaments, orcaCloudList?.filament, slotPresetFilament]);
 
-  // For backwards compatibility with the label
-  const selectedMaterial = selectedPresetInfo?.fullName || '';
 
   // Filter color catalog entries matching the selected preset's brand + material
   const catalogColors = useMemo(() => {
@@ -782,207 +712,6 @@ export function ConfigureAmsSlotModal({
       return true;
     });
   }, [colorCatalog, selectedPresetInfo]);
-
-  // Dual-nozzle if the printer reported calibration profiles for more than one
-  // extruder. Self-contained, and exactly the condition under which naming the
-  // hotend on each option is worth the space.
-  const isDualNozzleProfiles = useMemo(
-    () => new Set((kprofilesData?.profiles ?? []).map(p => p.extruder_id ?? 0)).size > 1,
-    [kprofilesData?.profiles]
-  );
-
-  // The flow of the nozzle on the slot's hotend, from the printer status the
-  // printer card already keeps (H2-series report HH01 / HS01; others nothing).
-  const { data: printerStatus } = useQuery({
-    queryKey: ['printerStatus', printerId],
-    queryFn: () => api.getPrinterStatus(printerId),
-    enabled: isOpen,
-  });
-  const fittedFlow = useMemo(() => {
-    const nozzles = printerStatus?.nozzles ?? [];
-    const extruder = slotInfo.extruderId ?? 0;
-    return normaliseFlow(nozzles[extruder]?.nozzle_type) ?? normaliseFlow(nozzles[0]?.nozzle_type);
-  }, [printerStatus?.nozzles, slotInfo.extruderId]);
-
-  const matchingKProfiles = useMemo(() => {
-    if (!kprofilesData?.profiles) return [];
-    if (!selectedPresetInfo) {
-      // Assigned-but-unconfigured slot (filament loaded but the printer hasn't
-      // bound a preset yet: tray_type=""/tray_info_idx=""/no slot_preset_mappings
-      // row). The cali_idx safety net further down lives past the main name+id
-      // matcher and never runs from here, so surface the slot's currently-active
-      // K-profile directly so Configure Slot keeps showing it across reopen
-      // instead of dropping to default 0.020 (#1689 follow-up).
-      const activeIdx = slotInfo.caliIdx;
-      if (activeIdx != null && activeIdx > 0) {
-        const active = findProfileByCaliIdx(kprofilesData.profiles, activeIdx, slotInfo.extruderId);
-        if (active) return [active];
-      }
-      return [];
-    }
-
-    const { fullName, material, brand, filamentId } = selectedPresetInfo;
-    const upperFullName = fullName.toUpperCase();
-    const upperMaterial = material.toUpperCase();
-    // "Generic" leads every built-in Bambu preset name ("Generic PLA",
-    // "Generic PETG") but is not a manufacturer (#2710). Treating it as one
-    // put the filter into brand-gated mode and demanded "GENERIC" in the
-    // K-profile name, which no real profile has — so selecting a built-in
-    // generic preset matched nothing at all.
-    const upperBrand = brand.toUpperCase() === 'GENERIC' ? '' : brand.toUpperCase();
-    const presetFid = filamentId; // already normalised via toFilamentId
-
-    // Material must be at least 2 chars to avoid false positives
-    if (!upperMaterial || upperMaterial.length < 2) return [];
-
-    // Filter profiles - require brand match if brand is present in selected preset
-    const filtered = kprofilesData.profiles.filter(p => {
-      // Preferred: exact filament_id match (#1688). A user's custom K-profile
-      // whose name doesn't agree with the slicer preset still surfaces when
-      // both sides agree on filament_id.
-      //
-      // Generic GFx99 ids count here too (#2710). The equality test already
-      // means both sides carry the *same* id, so the old "generic ids
-      // over-match" exclusion could only ever fire when the selected preset
-      // was itself the generic one — precisely the case where the match is
-      // right. The printer keeps one calibration table per filament_id, so a
-      // slot on "Generic PLA" should offer every profile calibrated under
-      // Generic PLA, whatever the user named them.
-      if (presetFid) {
-        const calFid = toFilamentId(p.filament_id);
-        if (calFid && calFid === presetFid) {
-          return true;
-        }
-      }
-
-      const profileName = p.name.toUpperCase();
-
-      // If the selected preset has a brand (e.g., "Azurefilm PLA Wood"),
-      // only show profiles that match the brand
-      if (upperBrand) {
-        // Must contain the brand name
-        if (!profileName.includes(upperBrand)) {
-          return false;
-        }
-        // And must contain the material type
-        if (!profileName.includes(upperMaterial)) {
-          return false;
-        }
-        return true;
-      }
-
-      // No brand in selected preset - match on full name or material
-      // Priority 1: Exact match with full name
-      if (profileName.includes(upperFullName)) {
-        return true;
-      }
-
-      // Priority 2: Material type match (only when no brand specified)
-      if (profileName.includes(upperMaterial)) {
-        return true;
-      }
-
-      // Check for common material aliases
-      const aliases: Record<string, string[]> = {
-        'NYLON': ['PA', 'PA-CF', 'PA6'],
-        'PA': ['NYLON'],
-      };
-
-      const materialAliases = aliases[upperMaterial] || [];
-      for (const alias of materialAliases) {
-        if (profileName.includes(alias)) {
-          return true;
-        }
-      }
-
-      return false;
-    });
-
-    // Scope to the slot's own nozzle where the table names it: a K-profile
-    // calibrated on the other hotend is not a match for this slot, and offering
-    // it as one is how the wrong K got bound. Those profiles are still
-    // reachable below under "Other", where the option label names the hotend.
-    //
-    // Where the table names no profile on this hotend at all, scoping emptied
-    // the list instead — the X2D case in #3044, where the second AMS's slots
-    // point at the first's entries — so the tagging is ignored rather than
-    // enforced.
-    const onThisHotend = tableNamesThisHotend(kprofilesData.profiles, slotInfo.extruderId)
-      ? filtered.filter(p => (p.extruder_id ?? 0) === slotInfo.extruderId)
-      : filtered;
-    // And to the flow of the nozzle fitted there: a K measured on a high-flow
-    // nozzle is not a fact about a standard one, and the backend does not apply
-    // it at assign time. Unknown flow on either side matches (an X1C reports
-    // none). The others stay reachable under "Other", labelled [HF] / [S].
-    const onThisNozzle = onThisHotend.filter(p => flowApplies(p.nozzle_id, fittedFlow));
-
-    // Deduplicate genuine duplicates — same nozzle, same name, same K.
-    const seen = new Map<string, KProfile>();
-    for (const profile of onThisNozzle) {
-      const key = kProfileOptionValue(profile);
-      if (!seen.has(key)) seen.set(key, profile);
-    }
-
-    const result = Array.from(seen.values());
-
-    // Always include the slot's currently-active K-profile (by cali_idx / slot_id),
-    // even if its name and filament_id didn't match the selected preset (#1689).
-    // A spool assigned under "Generic PLA" can have a K-profile actively bound on
-    // the printer whose filament_id differs from "Generic PLA"; without this
-    // safety net the modal shows "not assigned, default 0.020" while the printer
-    // card's hover-card correctly shows the active profile.
-    //
-    // Only while the selected preset is still the slot's own, though: the
-    // active profile belongs to whatever filament the slot is on now. Offered
-    // for a different filament, the auto-select below picked it, and the
-    // backend then realigned the slot to that profile's filament -- so
-    // configuring Azurefilm on a slot that held Devil Design re-sent Devil
-    // Design (#3216).
-    const activeIdx = slotInfo.caliIdx;
-    const onSlotsOwnPreset = (!!openedPresetId && selectedPresetId === openedPresetId)
-      || (!!presetFid && presetFid === toFilamentId(slotInfo.trayInfoIdx));
-    if (onSlotsOwnPreset && activeIdx != null && activeIdx > 0 && !result.some(p => p.slot_id === activeIdx)) {
-      const active = findProfileByCaliIdx(kprofilesData.profiles, activeIdx, slotInfo.extruderId);
-      if (active) result.unshift(active);
-    }
-
-    return result;
-  }, [kprofilesData?.profiles, selectedPresetInfo, slotInfo.extruderId, slotInfo.caliIdx, slotInfo.trayInfoIdx, selectedPresetId, openedPresetId, fittedFlow]);
-
-  // Every remaining K-profile the printer holds, offered under a separate group
-  // after the matching ones (#2710). The matcher works off preset names and
-  // filament ids, neither of which the user controls when they name a profile
-  // after its colour — so there is always a residual chance it filters out a
-  // profile the user wants. This makes that recoverable in the UI instead of
-  // sending them to the slicer: the printer's own calibration table is the
-  // authority on what can be selected, and the backend realigns the slot's
-  // filament context to whichever profile is picked.
-  const otherKProfiles = useMemo(() => {
-    if (!kprofilesData?.profiles) return [];
-    const matched = new Set(matchingKProfiles.map(p => kProfileOptionValue(p)));
-    // Same name+k_value dedup as the matching list, so a multi-nozzle printer's
-    // duplicate rows don't show up twice here either.
-    const seen = new Map<string, KProfile>();
-    for (const profile of kprofilesData.profiles) {
-      const key = kProfileOptionValue(profile);
-      if (matched.has(key)) continue;
-      if (!seen.has(key)) seen.set(key, profile);
-    }
-    return Array.from(seen.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }, [kprofilesData?.profiles, matchingKProfiles]);
-
-  const hasAnyKProfile = matchingKProfiles.length > 0 || otherKProfiles.length > 0;
-
-  const selectKProfileByValue = useCallback((value: string) => {
-    if (!value) {
-      setSelectedKProfile(null);
-      return;
-    }
-    const profile = matchingKProfiles.find(p => kProfileOptionValue(p) === value)
-      || otherKProfiles.find(p => kProfileOptionValue(p) === value)
-      || null;
-    setSelectedKProfile(profile);
-  }, [matchingKProfiles, otherKProfiles]);
 
   // Pre-select current profile when modal opens, reset when closes
   useEffect(() => {
@@ -1048,48 +777,6 @@ export function ConfigureAmsSlotModal({
     builtinFilaments,
   ]);
 
-  // Auto-select best matching K profile when preset changes
-  useEffect(() => {
-    if (matchingKProfiles.length > 0) {
-      // The profile the spool is configured with for THIS hotend, if it still
-      // exists on the printer. Ahead of the slot's live cali_idx, which is
-      // whatever was selected last rather than what the spool is set to.
-      if (slotSpoolDefaults?.cali_idx != null) {
-        const configured = findProfileByCaliIdx(
-          matchingKProfiles,
-          slotSpoolDefaults.cali_idx,
-          slotSpoolDefaults.extruder ?? slotInfo.extruderId,
-        );
-        if (configured) {
-          setSelectedKProfile(configured);
-          return;
-        }
-      }
-      // Prefer the currently-active K-profile, resolved against this slot's own
-      // nozzle — the index alone is ambiguous across hotends.
-      if (slotInfo.caliIdx != null && slotInfo.caliIdx > 0) {
-        const active = findProfileByCaliIdx(matchingKProfiles, slotInfo.caliIdx, slotInfo.extruderId);
-        if (active) {
-          setSelectedKProfile(active);
-          return;
-        }
-      }
-      // Fallback: the first match. matchingKProfiles is already scoped to this
-      // slot's nozzle when we know which one it is, so this cannot hand over a
-      // profile calibrated on the other hotend.
-      setSelectedKProfile(matchingKProfiles[0]);
-    } else {
-      setSelectedKProfile(null);
-    }
-  }, [
-    selectedPresetId,
-    matchingKProfiles,
-    slotSpoolDefaults?.cali_idx,
-    slotSpoolDefaults?.extruder,
-    slotInfo.caliIdx,
-    slotInfo.extruderId,
-  ]);
-
   // Escape key handler
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     // Escape in the reset confirm closes only the confirm.
@@ -1105,7 +792,7 @@ export function ConfigureAmsSlotModal({
     }
   }, [isOpen, handleKeyDown]);
 
-  const isLoading = (settingsLoading && !cloudError) || localLoading || builtinLoading || kprofilesLoading;
+  const isLoading = (settingsLoading && !cloudError) || localLoading || builtinLoading;
 
   // Scroll selected preset into view when data finishes loading or the selection changes.
   // Uses a ref guard so scrollIntoView only fires once per selection, preventing the
@@ -1125,6 +812,24 @@ export function ConfigureAmsSlotModal({
   }, [selectedPresetId, isLoading]);
 
   if (!isOpen) return null;
+
+  const kProfileSelect = KProfileSelect ? (
+    <KProfileSelect
+      printerId={printerId}
+      nozzleDiameter={nozzleDiameter}
+      isOpen={isOpen}
+      extruderId={slotInfo.extruderId}
+      caliIdx={slotInfo.caliIdx}
+      trayInfoIdx={slotInfo.trayInfoIdx}
+      selectedPresetId={selectedPresetId}
+      openedPresetId={openedPresetId}
+      selectedPresetInfo={selectedPresetInfo}
+      configuredCaliIdx={slotSpoolDefaults?.cali_idx}
+      configuredExtruder={slotSpoolDefaults?.extruder}
+      value={selectedKProfile}
+      onChange={setSelectedKProfile}
+    />
+  ) : null;
   const canSave = selectedPresetId && !configureMutation.isPending;
 
   // Get display color (custom or slot default)
@@ -1247,61 +952,8 @@ export function ConfigureAmsSlotModal({
 
               {/* Right column: K Profile + Color */}
               <div className="w-1/2 flex flex-col gap-4 min-h-0 overflow-y-auto">
-                {!snapmakerU1 && (
-                <div>
-                  <label className="block text-sm text-bambu-gray mb-2">
-                    {t('configureAmsSlot.kProfileLabel')}
-                    {selectedMaterial && (
-                      <span className="ml-2 text-xs text-bambu-blue">
-                        {t('configureAmsSlot.filteringFor', { material: selectedMaterial })}
-                      </span>
-                    )}
-                  </label>
-                  {hasAnyKProfile ? (
-                    <div className="relative">
-                      <select
-                        value={selectedKProfile ? kProfileOptionValue(selectedKProfile) : ''}
-                        onChange={(e) => selectKProfileByValue(e.target.value)}
-                        className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none appearance-none pr-10"
-                      >
-                        <option value="">{t('configureAmsSlot.noKProfile')}</option>
-                        {matchingKProfiles.map((profile) => (
-                          <option key={kProfileOptionValue(profile)} value={kProfileOptionValue(profile)}>
-                            {kProfileFlowPrefix(profile)}{profile.name} (K={profile.k_value}){kProfileNozzleSuffix(profile, isDualNozzleProfiles, t)}
-                          </option>
-                        ))}
-                        {otherKProfiles.length > 0 && (
-                          <optgroup label={t('configureAmsSlot.otherKProfiles')}>
-                            {otherKProfiles.map((profile) => (
-                              <option key={kProfileOptionValue(profile)} value={kProfileOptionValue(profile)}>
-                                {kProfileFlowPrefix(profile)}{profile.name} (K={profile.k_value}){kProfileNozzleSuffix(profile, isDualNozzleProfiles, t)}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                      </select>
-                      <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray pointer-events-none" />
-                    </div>
-                  ) : kprofilesUnread ? (
-                    <p className="text-sm text-amber-700 dark:text-amber-400 py-2">
-                      {t('configureAmsSlot.kProfilesUnread')}
-                    </p>
-                  ) : selectedPresetId ? (
-                    <p className="text-sm text-bambu-gray italic py-2">
-                      {t('configureAmsSlot.noMatchingKProfiles')}
-                    </p>
-                  ) : (
-                    <span className="inline-block text-xs px-2 py-1 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-300 dark:border-amber-500/30">
-                      {t('configureAmsSlot.selectFilamentFirst')}
-                    </span>
-                  )}
-                  {selectedKProfile && (
-                    <p className="text-xs text-bambu-green mt-1">
-                      {t('configureAmsSlot.kFromCalibration', { value: selectedKProfile.k_value })}
-                    </p>
-                  )}
-                </div>
-                )}
+                {kProfileSelect}
+
 
                 {/* Custom color */}
                 <div>
@@ -1377,61 +1029,8 @@ export function ConfigureAmsSlotModal({
                 </div>
               </div>
 
-              {!snapmakerU1 && (
-              <div>
-                <label className="block text-sm text-bambu-gray mb-2">
-                  {t('configureAmsSlot.kProfileLabel')}
-                  {selectedMaterial && (
-                    <span className="ml-2 text-xs text-bambu-blue">
-                      {t('configureAmsSlot.filteringFor', { material: selectedMaterial })}
-                    </span>
-                  )}
-                </label>
-                {hasAnyKProfile ? (
-                  <div className="relative">
-                    <select
-                      value={selectedKProfile ? kProfileOptionValue(selectedKProfile) : ''}
-                      onChange={(e) => selectKProfileByValue(e.target.value)}
-                      className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none appearance-none pr-10"
-                    >
-                      <option value="">{t('configureAmsSlot.noKProfile')}</option>
-                      {matchingKProfiles.map((profile) => (
-                        <option key={kProfileOptionValue(profile)} value={kProfileOptionValue(profile)}>
-                          {kProfileFlowPrefix(profile)}{profile.name} (K={profile.k_value}){kProfileNozzleSuffix(profile, isDualNozzleProfiles, t)}
-                        </option>
-                      ))}
-                      {otherKProfiles.length > 0 && (
-                        <optgroup label={t('configureAmsSlot.otherKProfiles')}>
-                          {otherKProfiles.map((profile) => (
-                            <option key={kProfileOptionValue(profile)} value={kProfileOptionValue(profile)}>
-                              {kProfileFlowPrefix(profile)}{profile.name} (K={profile.k_value}){kProfileNozzleSuffix(profile, isDualNozzleProfiles, t)}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                    </select>
-                    <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray pointer-events-none" />
-                  </div>
-                ) : kprofilesUnread ? (
-                  <p className="text-sm text-amber-700 dark:text-amber-400 py-2">
-                    {t('configureAmsSlot.kProfilesUnread')}
-                  </p>
-                ) : selectedPresetId ? (
-                  <p className="text-sm text-bambu-gray italic py-2">
-                    {t('configureAmsSlot.noMatchingKProfiles')}
-                  </p>
-                ) : (
-                  <span className="inline-block text-xs px-2 py-1 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 border border-amber-300 dark:border-amber-500/30">
-                    {t('configureAmsSlot.selectFilamentFirst')}
-                  </span>
-                )}
-                {selectedKProfile && (
-                  <p className="text-xs text-bambu-green mt-1">
-                    {t('configureAmsSlot.kFromCalibration', { value: selectedKProfile.k_value })}
-                  </p>
-                )}
-              </div>
-              )}
+              {kProfileSelect}
+
 
               {/* Optional: Custom color */}
               <div>
@@ -1484,9 +1083,8 @@ export function ConfigureAmsSlotModal({
         </div>
 
         {/* Footer */}
-        <div className={`flex p-4 border-t border-bambu-dark-tertiary shrink-0 ${snapmakerU1 ? 'justify-end' : 'justify-between'}`}>
-          {/* Reset button on the left. A U1 toolhead has no clear command. */}
-          {!snapmakerU1 && <Button
+        <div className={`flex p-4 border-t border-bambu-dark-tertiary shrink-0 ${showResetButton ? 'justify-between' : 'justify-end'}`}>
+          {showResetButton && <Button
             variant="secondary"
             onClick={() => setShowResetConfirm(true)}
             disabled={printing || resetMutation.isPending || configureMutation.isPending}
@@ -1552,5 +1150,24 @@ export function ConfigureAmsSlotModal({
         />
       )}
     </div>
+  );
+}
+
+export function ConfigureAmsSlotModal(props: ConfigureSlotDialogProps) {
+  return (
+    <ConfigureSlotModal
+      {...props}
+      showResetButton
+      KProfileSelect={BambuKProfileSelect}
+    />
+  );
+}
+
+export function ConfigureSnapmakerSlotModal(props: ConfigureSlotDialogProps) {
+  return (
+    <ConfigureSlotModal
+      {...props}
+      sendFilamentIdentity
+    />
   );
 }

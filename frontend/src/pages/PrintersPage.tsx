@@ -212,7 +212,7 @@ import { HeaterHistoryModal } from '../components/HeaterHistoryModal';
 import type { HeaterSensorKind } from '../api/client';
 import { FilamentHoverCard, EmptySlotHoverCard } from '../components/FilamentHoverCard';
 import { AssignSpoolModal } from '../components/AssignSpoolModal';
-import { ConfigureAmsSlotModal } from '../components/ConfigureAmsSlotModal';
+import { ConfigureAmsSlotModal, ConfigureSnapmakerSlotModal } from '../components/ConfigureSlotModal';
 import { useToast } from '../contexts/ToastContext';
 import { ChamberLight } from '../components/icons/ChamberLight';
 import { PlateClearedIcon } from '../components/icons/PlateClearedIcon';
@@ -2882,7 +2882,6 @@ function PrinterCard({
     extruderId?: number;
     caliIdx?: number | null;
     savedPresetId?: string;
-    snapmakerU1?: boolean;
   } | null>(null);
   const [showFirmwareModal, setShowFirmwareModal] = useState(false);
   const [plateCheckResult, setPlateCheckResult] = useState<{
@@ -3200,6 +3199,8 @@ function PrinterCard({
     }
   }, [status?.ams]);
   const amsData = (status?.ams && status.ams.length > 0) ? status.ams : cachedAmsData.current;
+  const isSnapmakerU1Printer = amsData.some(unit => unit.module_type === 'snapmaker_u1');
+  const SlotConfigureModal = isSnapmakerU1Printer ? ConfigureSnapmakerSlotModal : ConfigureAmsSlotModal;
   // #2532: the K-profile line only exists on slots the printer has actually
   // calibrated. The AMS units and the external-spool group are flex siblings in
   // one row, so on a card that shows a value anywhere, the slots without one
@@ -7254,7 +7255,6 @@ function PrinterCard({
                                             extruderId: resolveSlotExtruder(ams.id, tray?.id ?? 0, amsExtruderMap, amsSwitchInlet),
                                             caliIdx: tray?.cali_idx,
                                             savedPresetId: slotPresetDescribesTray(slotPreset?.preset_id, tray?.tray_info_idx, slotPreset?.tray_info_idx) ? slotPreset?.preset_id : undefined,
-                                            snapmakerU1: isSnapmakerU1Unit,
                                           }),
                                         }}
                                       >
@@ -7274,7 +7274,6 @@ function PrinterCard({
                                             trayColor: tray?.tray_color || undefined,
                                             traySubBrands: tray?.tray_sub_brands || undefined,
                                             extruderId: resolveSlotExtruder(ams.id, tray?.id ?? 0, amsExtruderMap, amsSwitchInlet),
-                                            snapmakerU1: isSnapmakerU1Unit,
                                           }),
                                         }}
                                         onAssignSpool={supportsSpoolAssignment ? () => setAssignSpoolModal({
@@ -8958,7 +8957,7 @@ function PrinterCard({
 
       {/* Configure AMS Slot Modal */}
       {configureSlotModal && (
-        <ConfigureAmsSlotModal
+        <SlotConfigureModal
           isOpen={!!configureSlotModal}
           onClose={() => setConfigureSlotModal(null)}
           printerId={printer.id}
@@ -8966,7 +8965,6 @@ function PrinterCard({
           printerModel={mapModelCode(printer.model) || undefined}
           nozzleDiameter={resolveSlotNozzleDiameter(status, configureSlotModal.amsId)}
           printerState={status?.state}
-          snapmakerU1={configureSlotModal.snapmakerU1}
           onSuccess={() => {
             // Refresh slot presets to show updated profile name
             queryClient.invalidateQueries({ queryKey: ['slotPresets', printer.id] });

@@ -3860,8 +3860,7 @@ async def configure_ams_slot(
         return {
             "success": True,
             "message": (
-                f"Configured toolhead {tray_id + 1} with "
-                f"{identity['vendor']} {identity['type']} {identity['subtype']}"
+                f"Configured toolhead {tray_id + 1} with {identity['vendor']} {identity['type']} {identity['subtype']}"
             ),
             "tray_info_idx": "",
             "orca_fallback_reason": "",

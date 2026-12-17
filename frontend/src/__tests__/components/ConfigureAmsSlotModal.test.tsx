@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, fireEvent, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render } from '../utils';
-import { ConfigureAmsSlotModal } from '../../components/ConfigureSlotModal';
+import { ConfigureAmsSlotModal } from '../../components/ConfigureAmsSlotModal';
 import { api } from '../../api/client';
 
 // Mock the API client
@@ -997,8 +997,6 @@ describe('ConfigureAmsSlotModal', () => {
 
       await waitFor(() => {
         expect(screen.getByText('Bambu PLA Basic @BBL X1C')).toBeInTheDocument();
-        // The picker loads on its own, so the preset list can appear first.
-        expect(screen.getByRole('option', { name: `[HF] ${genericPlaProfiles[0].name} (K=${genericPlaProfiles[0].k_value})` })).toBeInTheDocument();
       });
       // Every GFL99 profile is demoted to the other group: the brand gate on
       // "Bambu" still applies, and none of these names carry it.

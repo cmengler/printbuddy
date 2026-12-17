@@ -212,7 +212,7 @@ import { HeaterHistoryModal } from '../components/HeaterHistoryModal';
 import type { HeaterSensorKind } from '../api/client';
 import { FilamentHoverCard, EmptySlotHoverCard } from '../components/FilamentHoverCard';
 import { AssignSpoolModal } from '../components/AssignSpoolModal';
-import { ConfigureAmsSlotModal, ConfigureSnapmakerSlotModal } from '../components/ConfigureSlotModal';
+import { ConfigureSlotModal } from '../components/ConfigureSlotModal';
 import { useToast } from '../contexts/ToastContext';
 import { ChamberLight } from '../components/icons/ChamberLight';
 import { PlateClearedIcon } from '../components/icons/PlateClearedIcon';
@@ -3200,7 +3200,6 @@ function PrinterCard({
   }, [status?.ams]);
   const amsData = (status?.ams && status.ams.length > 0) ? status.ams : cachedAmsData.current;
   const isSnapmakerU1Printer = amsData.some(unit => unit.module_type === 'snapmaker_u1');
-  const SlotConfigureModal = isSnapmakerU1Printer ? ConfigureSnapmakerSlotModal : ConfigureAmsSlotModal;
   // #2532: the K-profile line only exists on slots the printer has actually
   // calibrated. The AMS units and the external-spool group are flex siblings in
   // one row, so on a card that shows a value anywhere, the slots without one
@@ -8957,7 +8956,8 @@ function PrinterCard({
 
       {/* Configure AMS Slot Modal */}
       {configureSlotModal && (
-        <SlotConfigureModal
+        <ConfigureSlotModal
+          snapmaker={isSnapmakerU1Printer}
           isOpen={!!configureSlotModal}
           onClose={() => setConfigureSlotModal(null)}
           printerId={printer.id}
